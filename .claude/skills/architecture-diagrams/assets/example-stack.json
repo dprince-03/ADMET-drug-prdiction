@@ -1,0 +1,30 @@
+{
+  "title": "Example SaaS — production stack",
+  "direction": "LR",
+  "groups": [
+    {"name": "Clients", "nodes": [
+      {"id": "web", "label": "Web app", "sub": "Next.js 16", "icon": "nextdotjs"},
+      {"id": "mobile", "label": "Mobile app", "sub": "Expo / React Native", "icon": "expo"}
+    ]},
+    {"name": "Edge", "nodes": [
+      {"id": "cdn", "label": "Cloudflare", "sub": "CDN · WAF · DNS", "icon": "cloudflare"}
+    ]},
+    {"name": "Backend", "nodes": [
+      {"id": "api", "label": "API", "sub": "Go · Gin", "icon": "go"},
+      {"id": "worker", "label": "Workers", "sub": "Node.js", "icon": "nodedotjs"}
+    ]},
+    {"name": "Data", "nodes": [
+      {"id": "pg", "label": "PostgreSQL", "sub": "primary DB", "icon": "postgresql"},
+      {"id": "redis", "label": "Redis", "sub": "cache · queues", "icon": "redis"}
+    ]},
+    {"name": "Services", "nodes": [
+      {"id": "pay", "label": "Paystack", "sub": "payments"},
+      {"id": "sentry", "label": "Sentry", "sub": "errors", "icon": "sentry"}
+    ]}
+  ],
+  "edges": [
+    ["web", "cdn", "HTTPS"], ["mobile", "cdn", "HTTPS"],
+    ["cdn", "api", "proxy"], ["api", "pg", "SQL"], ["api", "redis", "cache"],
+    ["redis", "worker", "jobs"], ["worker", "pay", "verify"], ["api", "sentry", "errors"]
+  ]
+}

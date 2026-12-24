@@ -1,0 +1,129 @@
+# 06 — Evaluation
+
+## 1. Protocol
+
+TDC's official protocol, unmodified.
+
+1. Load `train_val` and `test` from `admet_group.get(name)`.
+2. For each seed in `[0, 1, 2, 3, 4]`: split `train_val` into train and validation by scaffold.
+3. Fit scalers on the training fold only.
+4. Train with early stopping on the validation metric.
+5. Predict on `test`. Once.
+6. Score through `group.evaluate(predictions)` so the metric definition matches the leaderboard.
+7. Report mean ± standard deviation across the five seeds.
+
+Single-seed numbers are not comparable to anything published and are not reported.
+
+## 2. Metrics
+
+The metric is fixed per dataset and is not a choice.
+
+| Metric | Datasets | Direction |
+|---|---|---|
+| MAE | Caco2_Wang, Lipophilicity_AstraZeneca, Solubility_AqSolDB, PPBR_AZ, LD50_Zhu | lower is better |
+| Spearman | VDss_Lombardo, Half_Life_Obach, Clearance_Hepatocyte_AZ, Clearance_Microsome_AZ | higher is better |
+| AUROC | HIA_Hou, Pgp_Broccatelli, Bioavailability_Ma, BBB_Martins, CYP3A4_Substrate_CarbonMangels, hERG, AMES, DILI | higher is better |
+| AUPRC | CYP2C9_Veith, CYP2D6_Veith, CYP3A4_Veith, CYP2C9_Substrate_CarbonMangels, CYP2D6_Substrate_CarbonMangels | higher is better |
+
+**Never report accuracy on these classification endpoints.** Several are imbalanced enough that a
+constant predictor scores well; accuracy would be misleading and an examiner will say so.
+
+Spearman is used where rank matters more than absolute value — for VDss, half-life and clearance,
+getting the ordering right is the useful thing, and the values span orders of magnitude.
+
+## 3. Leakage checklist
+
+Run through this before trusting any result. In likelihood order:
+
+| # | Trap | Guard |
+|---|---|---|
+| 1 | Scaler fitted on all the data before splitting | Fit inside the training fold; `tests/test_no_scaler_leak.py` |
+| 2 | Early stopping or model selection on the test set | Validation carved from `train_val`; test touched once |
+| 3 | Duplicate molecules across train and test under different SMILES | Canonicalise, then compare by InChIKey; pipeline fails on overlap |
+| 4 | Ablation configuration chosen by test score | Choose on validation, report on test |
+| 5 | Random split instead of scaffold split | Use TDC splits; assert no scaffold spans partitions |
+| 6 | Target scaler fitted including validation rows | Same guard as 1 |
+| 7 | Hyperparameters tuned on test across many runs | Optuna runs against validation only |
+
+Trap 3 is the most common way a model in this field reports a number it cannot reproduce. Trap 1 is
+the most common silent one.
+
+## 4. The ablation grid — this is the result
+
+Five configurations × 22 endpoints × 5 seeds = 550 runs.
+
+| Configuration | What it isolates |
+|---|---|
+| `xgboost` | The control |
+| `gnn` | Whether the graph view alone beats the control |
+| `gnn+lstm` | What the sequence view adds |
+| `gnn+cnn` | What the fingerprint view adds |
+| `gnn+lstm+cnn` (gated) | Whether full fusion beats its best component |
+
+Output: `results/ablation.parquet`, with columns
+`dataset, config, seed, metric_name, value, n_train, n_test, runtime_s`.
+
+The headline table in the write-up is this grid, collapsed to mean ± std, with the winner per row
+marked. A model that loses to XGBoost on an endpoint is shown as losing on that endpoint.
+
+## 5. Gate analysis — the interesting result
+
+For each endpoint, average the three gate values over the test set and write to
+`results/gates.parquet` with columns `dataset, gate_gnn, gate_lstm, gate_cnn`.
+
+This answers a question no accuracy number can: *which representation does each ADMET property
+depend on?* Expect patterns worth discussing — for instance, substructure-driven endpoints leaning
+on the graph branch, and bulk-property endpoints leaning on descriptors.
+
+Present as a heatmap: 22 rows, 3 columns.
+
+## 6. Comparison against published results
+
+A table placing the control and the best fusion configuration beside the published leaderboard for
+each endpoint. The purpose is calibration, not competition — if the control is far off published
+numbers for its model class, the pipeline is broken.
+
+## 7. Error analysis
+
+For the three endpoints where the fusion model performs worst:
+
+- The 20 molecules with the largest error, with structures drawn
+- Error against molecular weight, against Tanimoto distance to the nearest training molecule, and
+  against scaffold frequency
+- Whether failures cluster by chemical class
+
+This is a section of the write-up, not an optional extra. It is where the honest discussion of
+limitations comes from.
+
+## 8. Feasibility model evaluation
+
+Summarised here; the full specification is in [13-FEASIBILITY](13-FEASIBILITY.md).
+
+| Metric | Definition |
+|---|---|
+| Top-1 / top-3 / top-5 / top-10 accuracy | Exact match of canonicalised predicted reactants against the recorded reaction |
+| Invalid SMILES rate | Fraction of beam outputs that fail RDKit parsing |
+| Coverage | Fraction of test products for which any beam output is a valid molecule set |
+
+Report all four. The invalid-SMILES rate is the one people omit and the one that reveals whether the
+decoder learned chemistry or learned to emit plausible-looking strings.
+
+## 9. Reporting standards
+
+- Every number carries its standard deviation across seeds.
+- Every table states the split and the number of seeds.
+- Negative results are stated plainly, in the same table as the positive ones.
+- Any deviation from the TDC protocol is stated in the caption; there should be none.
+- Figures are generated by a script from `results/*.parquet`, never assembled by hand.
+
+## 10. What good looks like
+
+A realistic, complete outcome for this project:
+
+- The control is strong and sometimes unbeaten.
+- The GNN matches or beats it on roughly a third to a half of the endpoints.
+- Fusion adds a small, inconsistent improvement — meaningful on a few endpoints, negative on others.
+- The gate analysis shows an interpretable pattern.
+- Everything reproduces.
+
+That is a finished piece of work. Claiming more than it would not survive scrutiny.

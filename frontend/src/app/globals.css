@@ -1,0 +1,102 @@
+/* Design tokens. Deliberately small — this is a research tool, not a marketing site. */
+:root {
+  --bg: #fbfbfa;
+  --surface: #ffffff;
+  --border: #e4e4e1;
+  --text: #1a1a18;
+  --muted: #6b6b66;
+  --accent: #2f5d50;
+  --warn-bg: #fdf6e3;
+  --warn-border: #e0c56e;
+  --warn-text: #6b5618;
+  --danger-bg: #fdeeec;
+  --danger-border: #e3a9a2;
+  --danger-text: #8a2f24;
+  --ok: #2f5d50;
+  --radius: 6px;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161715;
+    --surface: #1e201d;
+    --border: #32352f;
+    --text: #ecebe6;
+    --muted: #9b9b93;
+    --accent: #7fb3a1;
+    --warn-bg: #2b2616;
+    --warn-border: #6b5a22;
+    --warn-text: #e4cf8d;
+    --danger-bg: #2d1b18;
+    --danger-border: #6e3a31;
+    --danger-text: #e9a99f;
+    --ok: #7fb3a1;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+a { color: var(--accent); }
+
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+
+.container { max-width: 68rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem;
+}
+
+.muted { color: var(--muted); }
+.small { font-size: 0.85rem; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--border); }
+th { font-weight: 600; font-size: 0.8rem; letter-spacing: 0.02em; text-transform: uppercase; color: var(--muted); }
+td.num { font-family: var(--mono); text-align: right; }
+
+input[type="text"], textarea {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+
+button {
+  padding: 0.6rem 1.1rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.secondary { background: transparent; color: var(--accent); }
+
+.banner {
+  border-radius: var(--radius);
+  padding: 0.75rem 1rem;
+  border: 1px solid;
+  margin-bottom: 1rem;
+}
+.banner.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+.banner.danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }

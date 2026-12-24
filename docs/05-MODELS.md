@@ -1,0 +1,217 @@
+# 05 — Models
+
+Every default below is a starting point written into `configs/`, not a constant in a module.
+
+---
+
+## 1. Baseline — XGBoost (the control)
+
+Built first. Everything else is measured against it.
+
+| Property | Value |
+|---|---|
+| Features | ECFP4 (2048 bits, radius 2) ‖ RDKit descriptors (~200, standardised) |
+| Model | `XGBRegressor` or `XGBClassifier` |
+| `n_estimators` | 1000, early stopping on validation |
+| `max_depth` | 6 |
+| `learning_rate` | 0.05 |
+| `subsample` / `colsample_bytree` | 0.8 / 0.8 |
+| `min_child_weight` | 1 |
+| Imbalance | `scale_pos_weight` = negative/positive ratio, classification only |
+| Tuning | Optuna, 50 trials on validation, per endpoint |
+
+This is not a formality. On the TDC ADMET leaderboard a tuned gradient-boosted tree on fingerprints
+and descriptors ranks first on roughly half the 22 tasks. Expect it to win often.
+
+---
+
+## 2. GNN branch — the primary encoder
+
+| Property | Value |
+|---|---|
+| Layer type | GINE (`torch_geometric.nn.GINEConv`), edge-feature aware |
+| Depth | 5 message-passing layers |
+| Hidden dim | 300 |
+| Normalisation | BatchNorm after each layer |
+| Activation | ReLU |
+| Dropout | 0.2 between layers |
+| Residuals | Yes, from layer 2 onward |
+| Readout | concat(global_mean_pool, global_max_pool) → Linear → 256 |
+| Output | `[B, 256]` |
+
+**Node features (9):** atomic number (embedded), degree, formal charge, hybridisation (one-hot),
+aromaticity, total hydrogen count, ring membership, chirality tag, atomic mass.
+**Edge features (4):** bond type (one-hot), conjugation, ring membership, stereo configuration.
+
+Hydrogens stay implicit; the hydrogen-count node feature carries them, keeping graphs small.
+
+**Alternative to try in phase 5:** AttentiveFP (`torch_geometric.nn.AttentiveFP`), which adds
+attention-based readout and is strong on small molecular datasets. Chemprop-style directed message
+passing is the other credible option and is what the current leaderboard leader uses.
+
+---
+
+## 3. LSTM branch — the sequence encoder
+
+| Property | Value |
+|---|---|
+| Tokeniser | Chemistry-aware regex; `Cl`, `Br`, bracketed atoms and ring digits are single tokens |
+| Vocabulary | ~60 symbols, built from the training split only |
+| Max length | 128 tokens, padded, with attention mask |
+| Embedding | 128 |
+| Layers | 2, bidirectional |
+| Hidden | 256 per direction |
+| Dropout | 0.3 between layers |
+| Readout | concat of final forward and backward hidden states → Linear → 256 |
+| Output | `[B, 256]` |
+
+Input is the **canonical** SMILES string. Without canonicalisation the same molecule produces
+several different strings and the model wastes capacity learning that they are equivalent.
+
+Expect this branch to be the weakest on the 475–700-row endpoints and competitive on Solubility,
+AMES, LD50 and the CYP inhibition sets, where there are thousands of rows. That contrast is itself a
+reportable finding about when sequence models earn their place.
+
+The regex, for reference:
+
+```python
+SMILES_PATTERN = (
+    r"(\[[^\]]+]|Br?|Cl?|N|O|S|P|F|I|b|c|n|o|s|p"
+    r"|\(|\)|\.|=|#|-|\+|\\\\|\/|:|~|@|\?|>|\*|\$|\%[0-9]{2}|[0-9])"
+)
+```
+
+---
+
+## 4. CNN branch — the fingerprint encoder
+
+| Property | Value |
+|---|---|
+| Input A | ECFP4 2048 bits, reshaped to `[1, 32, 64]` |
+| Input B | ~200 RDKit descriptors, standardised |
+| Conv blocks | 3 × (Conv2d 3×3 → BatchNorm → ReLU → MaxPool 2×2) |
+| Channels | 32 → 64 → 128 |
+| Readout A | Global average pool → 128 |
+| Readout B | Descriptor MLP: 200 → 128 → 64 |
+| Fusion | concat(128, 64) → Linear → 128 |
+| Output | `[B, 128]` |
+
+**VGG16 is explicitly not used.** The previous implementation ran VGG16 pretrained on ImageNet over
+224×224 rendered molecule images. ImageNet features encode photographic edges and textures; a line
+drawing of a molecule shares essentially nothing with them, so 138M frozen parameters contribute
+noise. A 3-block CNN trained from scratch on fingerprints has roughly 200k parameters, trains in
+seconds, and sees actual chemistry. See [ADR-0004](adr/0004-drop-vgg16.md).
+
+---
+
+## 5. Fusion and trunk
+
+| Property | Value |
+|---|---|
+| Concatenation | 256 + 256 + 128 = 640 |
+| Gate | Linear(640 → 3) → sigmoid; each branch scaled by its weight |
+| Trunk | Linear(640 → 512) → GELU → Dropout(0.2) → Linear(512 → 256) → GELU |
+| Output | `[B, 256]` |
+
+Gate values are stored per batch at evaluation time and averaged per endpoint into
+`results/gates.parquet`.
+
+---
+
+## 6. Prediction heads
+
+| Property | Value |
+|---|---|
+| Head | `Linear(256 → 1)` per endpoint |
+| Count | 22 — 9 regression, 13 classification |
+| Regression loss | MSE on the standardised target, masked |
+| Classification loss | BCEWithLogits, masked, `pos_weight` from training class balance |
+| Masking | A row contributes loss only on heads for which it has a label |
+
+```python
+loss = 0.0
+for i, head in enumerate(self.heads):
+    m = mask[:, i]
+    if m.any():
+        loss = loss + criterion[i](preds[m, i], y[m, i])
+loss = loss / mask.any(dim=0).sum()
+```
+
+**Single-task first.** Train one model per endpoint before attempting the 22-head joint model. It is
+simpler to debug, it gives clean per-endpoint numbers, and it is what the ablation grid needs.
+Joint multi-task training is a phase-5 experiment, justified only if it improves the small
+endpoints.
+
+---
+
+## 7. Training defaults
+
+| Property | Value |
+|---|---|
+| Optimiser | AdamW |
+| Learning rate | 1e-3 (3e-4 for the LSTM branch) |
+| Weight decay | 1e-5 |
+| Scheduler | ReduceLROnPlateau, factor 0.5, patience 10, on validation metric |
+| Batch size | 64 (32 for the largest graphs) |
+| Max epochs | 300 |
+| Early stopping | Patience 30, on validation metric |
+| Gradient clipping | 1.0 |
+| Precision | bf16 mixed where supported |
+| Seeds | 0, 1, 2, 3, 4 |
+
+---
+
+## 8. Feasibility model — retrosynthesis seq2seq
+
+Independent of everything above except the tokeniser.
+
+| Property | Value |
+|---|---|
+| Task | One-step retrosynthesis: canonical product SMILES → reactant SMILES |
+| Data | USPTO-50k, standard split |
+| Encoder | 3-layer bidirectional LSTM, hidden 512 |
+| Decoder | 3-layer LSTM with Luong attention, hidden 512 |
+| Embedding | 256, shared vocabulary |
+| Decoding | Beam search, width 10 |
+| Metric | Top-1, top-3, top-5, top-10 exact match after canonicalisation |
+| Feasibility rule | Molecule is flagged feasible if any top-k prediction decomposes into purchasable building blocks |
+
+**Do not train this model to predict SAscore.** SAscore is a deterministic formula; predicting it
+from the molecule is learning a calculator, which is the exact failure this rebuild exists to
+correct. Compute SAscore directly and report it; give the LSTM the real task.
+
+Be realistic about the result. Published top-1 accuracy on USPTO-50k for sequence models sits well
+below what graph-based methods achieve, and a from-scratch LSTM will land lower still. Report it as
+a feasibility *flag* with its measured accuracy stated, not as a synthesis planner.
+
+---
+
+## 9. Reporting layer — computed, not learned
+
+| Quantity | Source | Meaning |
+|---|---|---|
+| QED | `rdkit.Chem.QED.qed` | Quantitative estimate of drug-likeness, 0–1 |
+| Lipinski violations | RDKit descriptors | Count of rule-of-five breaches, 0–4 |
+| SAscore | `sascorer.calculateScore` | Synthetic accessibility, 1 (easy) – 10 (hard) |
+| MolWt, LogP, TPSA, HBD, HBA | RDKit | Physicochemical context |
+
+These are **computed and displayed**. They are never targets and never predictions.
+
+---
+
+## 10. Applicability domain
+
+For any prediction, and **separately for every endpoint**, compute the maximum Tanimoto similarity
+between the query molecule's ECFP4 fingerprint and that endpoint's own training fold. Below that
+endpoint's calibrated threshold, return the prediction banded `out` rather than as a confident
+number.
+
+The threshold is **not** a shared constant. It is the 5th percentile of the endpoint's own
+leave-one-out nearest-neighbour similarity distribution, computed once at export time and written
+into the model card. Twenty-two training sets spanning 475 to 13,130 compounds do not share a
+cutoff — [ADR-0010](adr/0010-per-endpoint-applicability-domain.md).
+
+Cheap to implement — a few seconds of ECFP4 Tanimoto per endpoint, once — and it separates serious
+work from a student project. It is also a *weak* signal, and must be reported as one: distance to
+training data correlates with error far less well than people assume, and ensemble variance beats
+it. See [15-SCOPE-AND-LIMITS](15-SCOPE-AND-LIMITS.md) §3.

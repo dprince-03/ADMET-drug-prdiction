@@ -1,0 +1,174 @@
+# 04 — Data
+
+## 1. Source
+
+**Therapeutics Data Commons (TDC), ADMET benchmark group.** Installed via `pip install PyTDC`.
+Official splits ship with the package. Nothing is scraped, nothing is licensed.
+
+<https://tdcommons.ai/benchmark/admet_group/overview/>
+
+```python
+from tdc.benchmark_group import admet_group
+
+group = admet_group(path="data/raw/")
+benchmark = group.get("Caco2_Wang")
+train_val, test = benchmark["train_val"], benchmark["test"]
+```
+
+Evaluation goes through TDC's own evaluator so that metrics match the leaderboard definition:
+
+```python
+predictions = {"Caco2_Wang": y_pred}
+group.evaluate(predictions)
+```
+
+## 2. Row schema
+
+Every one of the 22 datasets has the same three columns.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `Drug_ID` | string | Compound name or identifier |
+| `Drug` | string | SMILES representation of the molecule |
+| `Y` | float or int | The label: a measured value for regression, 0/1 for classification |
+
+```csv
+Drug_ID,Drug,Y
+estradiol,C[C@]12CC[C@H]3[C@@H](CCc4cc(O)ccc34)[C@@H]1CC[C@@H]2O,-4.52
+```
+
+That is the entire input. No 3D coordinates, no assay metadata, no protein targets.
+
+## 3. The 22 endpoints
+
+Sizes and metrics as published on the TDC overview page, retrieved 23 December 2026.
+
+| # | Dataset | ADMET stage | Task | Compounds | Metric |
+|---|---|---|---|---|---|
+| 1 | Caco2_Wang | Absorption | Regression | 906 | MAE |
+| 2 | HIA_Hou | Absorption | Binary | 578 | AUROC |
+| 3 | Pgp_Broccatelli | Absorption | Binary | 1,212 | AUROC |
+| 4 | Bioavailability_Ma | Absorption | Binary | 640 | AUROC |
+| 5 | Lipophilicity_AstraZeneca | Absorption | Regression | 4,200 | MAE |
+| 6 | Solubility_AqSolDB | Absorption | Regression | 9,982 | MAE |
+| 7 | BBB_Martins | Distribution | Binary | 1,975 | AUROC |
+| 8 | PPBR_AZ | Distribution | Regression | 1,797 | MAE |
+| 9 | VDss_Lombardo | Distribution | Regression | 1,130 | Spearman |
+| 10 | CYP2C9_Veith | Metabolism | Binary | 12,092 | AUPRC |
+| 11 | CYP2D6_Veith | Metabolism | Binary | 13,130 | AUPRC |
+| 12 | CYP3A4_Veith | Metabolism | Binary | 12,328 | AUPRC |
+| 13 | CYP2C9_Substrate_CarbonMangels | Metabolism | Binary | 666 | AUPRC |
+| 14 | CYP2D6_Substrate_CarbonMangels | Metabolism | Binary | 664 | AUPRC |
+| 15 | CYP3A4_Substrate_CarbonMangels | Metabolism | Binary | 667 | AUROC |
+| 16 | Half_Life_Obach | Excretion | Regression | 667 | Spearman |
+| 17 | Clearance_Hepatocyte_AZ | Excretion | Regression | 1,020 | Spearman |
+| 18 | Clearance_Microsome_AZ | Excretion | Regression | 1,102 | Spearman |
+| 19 | LD50_Zhu | Toxicity | Regression | 7,385 | MAE |
+| 20 | hERG | Toxicity | Binary | 648 | AUROC |
+| 21 | AMES | Toxicity | Binary | 7,255 | AUROC |
+| 22 | DILI | Toxicity | Binary | 475 | AUROC |
+
+**9 regression, 13 classification.** Fifteen datasets have fewer than 2,000 compounds. This is the
+defining property of the problem: it is a small-data problem wearing deep-learning clothes, and it
+is why a gradient-boosted tree is a serious competitor.
+
+### What the endpoints mean
+
+- **Caco2** — permeability across an intestinal cell monolayer; a proxy for oral absorption.
+- **HIA** — human intestinal absorption, measured as absorbed or not.
+- **Pgp** — whether the molecule is a P-glycoprotein substrate; that pump ejects drugs from cells.
+- **Bioavailability** — the fraction reaching systemic circulation after an oral dose.
+- **Lipophilicity** — measured logD at pH 7.4. Measured, not the computed LogP.
+- **Solubility** — aqueous solubility from AqSolDB.
+- **BBB** — blood–brain barrier penetration.
+- **PPBR** — plasma protein binding rate; bound drug is inactive.
+- **VDss** — volume of distribution at steady state; how widely the drug spreads into tissue.
+- **CYP ... _Veith** — inhibition of a cytochrome P450 enzyme; the main source of drug–drug
+  interactions.
+- **CYP ... _Substrate** — whether the enzyme metabolises the molecule.
+- **Half_Life** — elimination half-life in humans.
+- **Clearance** — rate of removal, measured in hepatocytes and in liver microsomes.
+- **LD50** — acute toxicity, the dose lethal to 50% of a test population.
+- **hERG** — blockade of the hERG cardiac potassium channel; a cause of fatal arrhythmia and a
+  common reason drugs are withdrawn.
+- **AMES** — mutagenicity in the Ames bacterial assay.
+- **DILI** — drug-induced liver injury.
+
+## 4. Feasibility data
+
+| Source | Size | Use | Access |
+|---|---|---|---|
+| USPTO-50k | ~50,000 reactions | One-step retrosynthesis: product in, reactants out | Open, widely mirrored; standard splits published |
+| USPTO-MIT / USPTO-full | ~480,000 reactions | Same task at larger scale if needed | Open |
+
+Row format: reaction SMILES, `reactants>>product`, with an atom-mapped variant available. Use the
+canonical unmapped form for the sequence model.
+
+## 5. Optional pretraining corpus
+
+For self-supervised pretraining of the GNN or LSTM, if phase 5 extends that far:
+
+| Source | Size | Note |
+|---|---|---|
+| ChEMBL | ~2.4M compounds | Bioactivity database; use the SMILES only |
+| ZINC-250k | 250,000 compounds | Standard pretraining subset, drug-like, purchasable |
+
+Optional. Not required by any success criterion.
+
+## 6. Cleaning pipeline
+
+Executed once, in this order, producing `data/processed/<dataset>.parquet`.
+
+1. **Parse.** `Chem.MolFromSmiles(smiles)`. Failures are dropped and logged.
+2. **Sanitise.** `Chem.SanitizeMol`. Failures dropped and logged.
+3. **Canonicalise.** `Chem.MolToSmiles(mol)` — the canonical form is what is stored and tokenised.
+4. **InChIKey.** Computed for every molecule; used for deduplication and leakage checks.
+5. **Deduplicate.** Within a dataset, by InChIKey. Conflicting labels among duplicates are reported,
+   not silently resolved.
+6. **Scaffold.** Bemis–Murcko scaffold computed and stored, for split verification and analysis.
+7. **Tag.** Each row tagged with its official TDC split (`train_val` or `test`).
+8. **Leakage check.** Assert no InChIKey appears in both partitions. Fail the pipeline if one does.
+
+Expect roughly 1–2% of rows to be dropped across public ADMET sets. The drop count per dataset is
+reported in the write-up; the gap between the published size and the trained size must be
+explainable.
+
+## 7. Splits
+
+Use TDC's official splits exactly. They are **scaffold-based**, not random.
+
+A random split inflates every metric on chemical data, because close analogues of test molecules sit
+in the training set and the model recognises the scaffold rather than learning chemistry. If a split
+is ever constructed locally — for a dataset outside the benchmark group — it must be a Bemis–Murcko
+scaffold split.
+
+Validation is carved from `train_val`, not from `test`:
+
+```
+train_val  --(scaffold split, per seed)-->  train (80%) + validation (20%)
+test       --(untouched until final evaluation)-->
+```
+
+## 8. Storage layout
+
+| Path | Format | Contents | In git |
+|---|---|---|---|
+| `data/raw/` | CSV | TDC downloads, immutable | No |
+| `data/processed/` | Parquet | Cleaned, canonical, deduped, tagged | No |
+| `data/featurised/` | `.pt` or LMDB | Graphs, token ids, fingerprints, descriptors | No |
+| `data/logs/drops.csv` | CSV | Every excluded row and why | Yes |
+| `results/` | Parquet | Metrics, gates, ablation grid | Yes |
+
+Query the processed layer with DuckDB — no server, no import step:
+
+```sql
+SELECT dataset, count(*), avg(Y) FROM 'data/processed/*.parquet' GROUP BY 1;
+```
+
+## 9. Rules
+
+- **No label may be a computed function of the molecule.** See [CLAUDE.md](../CLAUDE.md) §1.
+- Raw downloads are immutable; every transformation writes new files.
+- No dataset is committed to the repository.
+- Featurisation happens once, to disk. Never inside a dataloader.
+- Canonicalisation happens before tokenisation, deduplication and storage, always.
