@@ -71,7 +71,7 @@ inference service over the internal network.
 
 ## Hardware
 
-Training runs locally: HP Victus, NVIDIA RTX 3050 or 3060 (4–6 GB VRAM), 32 GB RAM, Ubuntu. No
+Training runs locally: HP Victus, NVIDIA RTX 3060 Laptop (6 GB VRAM), 32 GB RAM, Ubuntu. No
 rented compute is required for any part of this project.
 
 ## Quick start

@@ -1,0 +1,28 @@
+# Every path in the project resolves from here. No module-level constant ever points at a
+# directory (CLAUDE.md, "Code conventions"), so this file is the only place a layout change
+# needs to be made.
+#
+# Paths are relative to the `ml/` directory, which is the working directory for every entrypoint.
+# Hydra resolves them at composition time, so an override like `paths.root=/mnt/scratch` moves
+# the whole tree in one argument.
+
+root: data
+
+# ── The data lifecycle, stage by stage (19-DATA-LIFECYCLE §2) ────────────────────
+# raw/        exactly what TDC handed us, never edited in place
+# interim/    parsed and sanitised, before deduplication
+# processed/  the canonical Parquet layer, one file per endpoint (ADR-0006)
+# featurised/ graphs, token ids, fingerprints and descriptors, written once
+raw: ${paths.root}/raw
+interim: ${paths.root}/interim
+processed: ${paths.root}/processed
+featurised: ${paths.root}/featurised
+
+# The drop log. Every molecule removed by cleaning is recorded here with its reason, so the
+# drop count per dataset is explainable at the phase 1 gate (07-PROJECT-PLAN).
+logs: ${paths.root}/logs
+drop_log: ${paths.logs}/drops.csv
+
+# Results are committed (R-5); checkpoints and artefacts are not.
+results: results
+artifacts: artifacts

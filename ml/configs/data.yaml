@@ -1,0 +1,35 @@
+# Entrypoint for the phase 1 data pipeline: download, clean, featurise.
+#
+#   admet data download                      # all 22 endpoints
+#   admet data prepare data=caco2_wang       # one endpoint, end to end
+#   admet data prepare --multirun data=glob(*)
+#
+# Training composes a different root (train.yaml) but reuses the same `paths`, `clean` and
+# `featuriser` groups, so the features a run trains on are by construction the features this
+# pipeline wrote.
+
+defaults:
+  - paths: default
+  - clean: default
+  - featuriser: default
+  - tracking: mlflow
+  - data: caco2_wang
+  - _self_
+
+# The seed controls the scaffold split of `train_val` (09-EXPERIMENT-PROTOCOL §3). The TDC
+# train/test split itself is NOT reseeded — it is supplied by the benchmark group and used
+# exactly as given (CLAUDE.md §2). Only the validation carve-out from train_val varies by seed.
+seed: 0
+
+# How much of `train_val` is held out for validation. Early stopping, model selection, ablation
+# choice and hyperparameter tuning all happen against this split; the test set is touched once,
+# per seed, per endpoint, at the very end (CLAUDE.md §5).
+val_fraction: 0.1
+# Scaffold-based, so the validation split measures generalisation to unseen chemistry rather
+# than to unseen rows of the same chemical series.
+val_split: scaffold
+
+download:
+  # TDC caches downloads here. Re-running is cheap and idempotent; the raw layer is never
+  # edited in place (19-DATA-LIFECYCLE).
+  force: false

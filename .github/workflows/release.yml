@@ -1,0 +1,34 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # A release tag is cut from a clean tree, and the model card must exist or the workflow
+      # fails (20-CI). Shipping an image whose predictions have no card means shipping numbers
+      # whose reliability nobody can look up -- so this check runs before anything is built.
+      - name: Model card exists for this version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          card="ml/artifacts/v${version}/model_card.md"
+          if [ ! -f "$card" ]; then
+            echo "No model card at $card -- refusing to release."
+            exit 1
+          fi
+
+      - name: Build and push images
+        run: |
+          echo "TODO: build and push ml-server, backend and worker, tagged v${GITHUB_REF_NAME#v}"
+
+      - name: Create GitHub release with the model card attached
+        run: |
+          echo "TODO: gh release create with ml/artifacts/v${GITHUB_REF_NAME#v}/model_card.md"

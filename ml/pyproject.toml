@@ -1,0 +1,188 @@
+[project]
+name = "admet"
+version = "0.1.0"
+description = "Deep-learning prediction of ADMET properties and synthetic feasibility from molecular structure"
+readme = "README.md"
+requires-python = "==3.11.*"            # CR-1
+license = { text = "MIT" }
+authors = [{ name = "Adejare Adedayo" }]
+
+# The stack is fixed by CLAUDE.md. Versions are pinned loosely here and exactly in uv.lock,
+# which is committed (R-3). TensorFlow is not a dependency and must never become one (CR-2).
+dependencies = [
+    # ── Chemistry ─────────────────────────────────────────────────────────────
+    # PyTDC governs this whole block. It pins rdkit <2024.3.1, numpy <2 and pandas <3, and those
+    # pins propagate to everything else. We accept them rather than fight them: ADR-0003 makes TDC
+    # the sole ADMET label source precisely so results are comparable with a published leaderboard,
+    # and running the RDKit that PyTDC was tested against is part of that bargain. The featurisation
+    # this project needs — SMILES parsing, canonicalisation, InChIKey, Morgan fingerprints, the
+    # descriptor set, Bemis-Murcko scaffolds — has been stable in RDKit for years.
+    # This is also why requires-python is 3.11 (CR-1) and not something newer: rdkit in PyTDC's
+    # permitted range publishes no wheels past cp312.
+    "PyTDC>=1.1.15",                    # ADR-0003: the sole ADMET label source
+    "rdkit>=2023.9.5,<2024.3.1",        # upper bound inherited from PyTDC
+    # PyTDC still imports pkg_resources, which setuptools removed in 81.0.0. Without this bound
+    # `import tdc` fails outright with ModuleNotFoundError: No module named 'pkg_resources'.
+    "setuptools<81",
+    # ── Learning ──────────────────────────────────────────────────────────────
+    # torch is capped below 2.16 because 2.16.0 removed torch.jit.script from the public namespace,
+    # and torch-geometric 2.8.1 — the latest release — calls it at import time, so `import
+    # torch_geometric` raises AttributeError on 2.16. There is no fixed PyG release to move to.
+    # Lift this cap once PyG supports 2.16; the CUDA build and GPU support are unaffected either way.
+    "torch>=2.6,<2.16",                 # ADR-0002
+    "torch-geometric>=2.6",
+    "lightning>=2.4",
+    "xgboost>=2.1",                     # the control model, built first (CLAUDE.md §3)
+    "scikit-learn>=1.5",
+    # ── Experiment machinery ──────────────────────────────────────────────────
+    "hydra-core>=1.3",                  # every run is a config, never an edited module
+    "omegaconf>=2.3",
+    "mlflow>=2.17",
+    "optuna>=4.0",
+    # ── Data ──────────────────────────────────────────────────────────────────
+    "pandas>=2.1.4,<3",                 # bounds inherited from PyTDC
+    # Parquet, the processed layer (ADR-0006). Capped below 22 because pyarrow 22+ hard-requires
+    # NumPy >= 2.0 at import time ("pyarrow requires NumPy 2.0 or newer"), while PyTDC pins
+    # numpy < 2. The bound is not declared in pyarrow's metadata, so the resolver cannot see the
+    # conflict and will happily install a version that fails on import. 21.0.0 is verified working
+    # against numpy 1.26.4. Raise both together if PyTDC ever drops its numpy cap.
+    "pyarrow>=21.0,<22",
+    "duckdb>=1.1",
+    "numpy>=1.26.4,<2",                 # upper bound inherited from PyTDC
+    "scipy>=1.14",
+    # ── Interface ─────────────────────────────────────────────────────────────
+    "typer>=0.12",
+    "rich>=13.9",
+]
+
+[project.optional-dependencies]
+# The inference service installs THIS, never the full training tree (ADR-0009).
+# It may import admet.models, admet.featurisers, admet.chem and admet.feasibility — not
+# Lightning trainers, not Optuna, not MLflow, not admet.data.
+serve = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+]
+
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=5.0",
+    "ruff>=0.7",
+    "mypy>=1.13",
+    "pandas-stubs",
+    "types-tqdm",
+]
+
+[project.scripts]
+admet = "admet.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/admet"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lint and format. ruff only — not black + flake8 + isort.
+# ─────────────────────────────────────────────────────────────────────────────
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",      # pycodestyle
+    "F",           # pyflakes
+    "I",           # isort
+    "N",           # pep8-naming
+    "UP",          # pyupgrade
+    "B",           # bugbear
+    "A",           # builtin shadowing
+    "C4",          # comprehensions
+    "PTH",         # use pathlib, not os.path
+    "RET",         # return simplification
+    "SIM",         # simplify
+    "ARG",         # unused arguments
+    "PD",          # pandas-vet
+    "NPY",         # numpy
+    "RUF",
+    "T20",         # flake8-print — no print() in library code (CLAUDE.md)
+    "E722",        # no bare except (CLAUDE.md)
+    "ANN",         # type annotations on public functions (CLAUDE.md)
+]
+ignore = [
+    "ANN401",      # Any is occasionally the honest annotation
+    "E501",        # line length is handled by the formatter
+    "RET504",      # a named return value is often clearer
+    # `import lightning as L` is Lightning 2.x's own documented convention and the form used in
+    # 09-EXPERIMENT-PROTOCOL. Renaming it to satisfy pep8-naming would make every example in the
+    # docs wrong, which is a worse outcome than an unconventional alias.
+    "N812",        # lowercase `lightning` imported as non-lowercase `L`
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests may print, may skip annotations, and may use magic numbers freely.
+"tests/**" = ["ANN", "T20", "ARG"]
+# The CLI is the one place user-facing output is correct.
+"src/admet/cli.py" = ["T20"]
+"scripts/**" = ["T20", "ANN"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["admet"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Types. mypy must pass on src/admet/ (NFR-5).
+# ─────────────────────────────────────────────────────────────────────────────
+[tool.mypy]
+python_version = "3.11"
+files = ["src/admet"]
+strict = true
+warn_unreachable = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+show_error_codes = true
+pretty = true
+
+[[tool.mypy.overrides]]
+# These ship no type information. Importing them untyped is a fact, not a decision.
+module = [
+    "rdkit.*",
+    "tdc.*",
+    "torch_geometric.*",
+    "xgboost.*",
+    "mlflow.*",
+    "optuna.*",
+    "duckdb.*",
+    "sklearn.*",
+    "lightning.*",
+]
+ignore_missing_imports = true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Tests
+# ─────────────────────────────────────────────────────────────────────────────
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --strict-config"
+markers = [
+    "slow: needs a network download or more than a few seconds",
+    "gpu: needs CUDA",
+]
+filterwarnings = ["error::DeprecationWarning:admet.*"]
+
+[tool.coverage.run]
+source = ["src/admet"]
+branch = true
+
+[tool.uv]
+# Linux only, and that is a deviation from NFR-8 worth stating. PyTDC hard-depends on
+# cellxgene-census (single-cell genomics, nothing to do with ADMET), which pins pyarrow <13 on
+# macOS and makes the darwin split unsatisfiable alongside a modern pyarrow. Training runs on
+# Ubuntu (03-ARCHITECTURE §8), so the lockfile targets Linux; a macOS checkout must re-resolve.
+environments = ["sys_platform == 'linux'"]
+# torch resolves against PyPI by default, which ships the CUDA 12 build on Linux. That is what
+# the RTX 3060 needs; no extra index is configured, so the lockfile stays portable.
+package = true

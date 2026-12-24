@@ -10,7 +10,7 @@ Nothing else. No edited constants, no notebook state, no "I changed the learning
 
 ```bash
 admet train model \
-  data=bbb \
+  data=bbb_martins \
   model=fusion_all \
   trainer=default \
   seed=3
@@ -24,21 +24,27 @@ the run directory. That resolved file, plus the seed, is the complete descriptio
 ```yaml
 # configs/train.yaml
 defaults:
-  - data: caco2
+  - paths: default
+  - clean: default
+  - featuriser: default
+  - tracking: mlflow
+  - data: caco2_wang
   - model: fusion_all
   - trainer: default
   - _self_
 
 seed: 0
-paths:
-  processed: data/processed
-  featurised: data/featurised
-  results: results
-tracking:
-  backend: mlflow
-  uri: sqlite:///mlruns.db
-  experiment: admet
 ```
+
+`paths`, `clean`, `featuriser` and `tracking` are config **groups**, not inline mappings, because
+`train.yaml` is not the only entrypoint that needs them — `data.yaml` composes the same four. Inlining
+them would mean two copies of the processed-data path, and the day they disagree is the day a run
+trains on features a different config wrote. The training and data pipelines share these groups, so
+the features a run trains on are by construction the features the pipeline produced.
+
+The `data` group holds one file per endpoint, all 22 generated from PyTDC's own metadata by
+`scripts/generate_data_configs.py`. `task` and `metric` are benchmark protocol, so they are read from
+the source of truth rather than hand-written; see [CLAUDE.md](../CLAUDE.md) §2.
 
 ```yaml
 # configs/model/fusion_all.yaml
@@ -106,7 +112,7 @@ Logged for every run:
 
 ```bash
 # one endpoint, five seeds
-admet train model data=bbb model=gnn_only --multirun seed=0,1,2,3,4
+admet train model data=bbb_martins model=gnn_only --multirun seed=0,1,2,3,4
 
 # the full grid: 5 configs x 22 endpoints x 5 seeds = 550 runs
 bash scripts/run_ablation_grid.sh
@@ -150,7 +156,7 @@ Never tune against test. Never select the ablation winner by test score.
 
 ## 9. Compute notes
 
-Everything runs on the local machine: HP Victus, NVIDIA RTX 3050 or 3060 (4–6 GB VRAM), 32 GB RAM,
+Everything runs on the local machine: HP Victus, NVIDIA RTX 3060 Laptop (6 GB VRAM), 32 GB RAM,
 Ubuntu on the dual boot. No rented GPU, no free-tier quotas, no upload of data anywhere.
 
 | Work | Where |

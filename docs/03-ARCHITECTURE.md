@@ -159,7 +159,7 @@ the decision in [ADR-0009](adr/0009-node-backend-python-inference.md).
 
 ## 8. What runs where
 
-All training happens locally on the HP Victus (RTX 3050 or 3060, 4–6 GB VRAM, 32 GB RAM, Ubuntu).
+All training happens locally on the HP Victus (RTX 3060 Laptop, 6 GB VRAM, 32 GB RAM, Ubuntu).
 Nothing in this project needs rented compute.
 
 | Stage | Hardware | Typical duration |
@@ -171,7 +171,7 @@ Nothing in this project needs rented compute.
 | LSTM training | Local GPU | 3–15 min per endpoint per seed |
 | Retrosynthesis LSTM | Local GPU | several hours, once; the only long job |
 | Full ablation grid | Local GPU, run overnight | ~8–14 hours total |
-| Inference | CPU | < 200 ms per molecule |
+| Inference | CPU | < 500 ms per molecule, ADMET profile only; feasibility adds 1–3 s |
 
 Molecular graphs are tiny — a drug-like molecule has 20–50 atoms — so GPU memory is not the binding
 constraint for the ADMET model at any sensible batch size. The retrosynthesis seq2seq is the only

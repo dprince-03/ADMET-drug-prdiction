@@ -1,0 +1,15 @@
+# Local development: backend, worker, ml-server, postgres, redis.
+#
+# The frontend is deliberately NOT here — it deploys on its own (10-SERVING §8), so running the
+# stack locally does not require building Next.js.
+
+# TODO: five services. Notes that matter when writing them:
+#   - ml-server needs the GPU only for training, not inference; inference targets CPU and the
+#     500 ms budget in 02-SRS NFR-7 is a CPU figure.
+#   - backend depends_on postgres and redis with a condition on health, not just start order:
+#     config.js fails fast on a missing variable, and a backend that races postgres looks like
+#     a config bug.
+#   - worker shares the backend image and the same environment.
+#   - postgres carries the six tables in 10-SERVING §6; migrations run via node-pg-migrate.
+version: "3.9"
+services: {}

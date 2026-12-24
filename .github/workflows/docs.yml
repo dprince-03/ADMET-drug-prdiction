@@ -1,0 +1,58 @@
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', '**.md', '.github/workflows/docs.yml']
+  pull_request:
+    paths: ['docs/**', '**.md', '.github/workflows/docs.yml']
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Internal markdown links resolve
+        run: |
+          fail=0
+          while IFS= read -r file; do
+            dir=$(dirname "$file")
+            # Relative .md targets only; external URLs and anchors are out of scope here.
+            grep -oE '\]\([^)#]+\.md(#[^)]*)?\)' "$file" 2>/dev/null \
+              | sed -E 's/^\]\(//; s/\)$//; s/#.*$//' \
+              | while IFS= read -r target; do
+                  [ -z "$target" ] && continue
+                  case "$target" in http*) continue ;; esac
+                  if [ ! -f "$dir/$target" ]; then
+                    echo "BROKEN: $file -> $target"
+                    exit 1
+                  fi
+                done || fail=1
+          done < <(find . -name '*.md' -not -path './node_modules/*' -not -path './*/node_modules/*')
+          exit $fail
+
+      - name: No tool markup leaked into a document
+        # Guards against citation indices and tool scaffolding pasted in from an assistant.
+        run: |
+          # Specific markers only. A bare '<' would match legitimate prose and version pins
+          # such as `rdkit<2024.3.1`, and a check that fails on every run gets switched off.
+          # `cite_index` with the underscore is the markup; "cite index" as prose is how 20-CI
+          # describes this very check, so matching the spaced form makes the doc fail itself.
+          if grep -rnE 'cite_index|antml:|</?function_calls>|</?invoke name=' \
+               --include='*.md' . ; then
+            echo "Tool markup found in documentation."
+            exit 1
+          fi
+
+      - name: ADR index lists every file in docs/adr/
+        run: |
+          missing=0
+          for f in docs/adr/[0-9]*.md; do
+            base=$(basename "$f")
+            if ! grep -q "$base" docs/adr/README.md; then
+              echo "ADR not listed in index: $base"
+              missing=1
+            fi
+          done
+          exit $missing

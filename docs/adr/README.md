@@ -14,3 +14,4 @@ One file per decision that would otherwise be re-argued. Format: context, decisi
 | [0008](0008-monorepo-shape.md) | One monorepo split by audience; the model gets its own top-level directory | Accepted |
 | [0009](0009-node-backend-python-inference.md) | Node + Express backend with a Python inference service behind it | Accepted |
 | [0010](0010-per-endpoint-applicability-domain.md) | Applicability domain is per endpoint, graded, and threshold-calibrated per training set | Accepted |
+| [0011](0011-no-user-accounts.md) | No user accounts in v1; IP rate limiting, capability links, API keys if gating is needed | Accepted |

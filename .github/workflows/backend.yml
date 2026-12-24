@@ -1,0 +1,66 @@
+name: backend
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', '.github/workflows/backend.yml']
+  pull_request:
+    paths: ['backend/**', '.github/workflows/backend.yml']
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # ml-server is STUBBED, not run (20-CI). CI tests how the backend behaves when the upstream
+    # is slow, returns garbage, or is down -- which a real model cannot be made to do on demand.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: admet
+          POSTGRES_PASSWORD: admet
+          POSTGRES_DB: admet_test
+        options: >-
+          --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+        ports: ['5432:5432']
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
+        ports: ['6379:6379']
+
+    env:
+      DATABASE_URL: postgres://admet:admet@localhost:5432/admet_test
+      REDIS_URL: redis://localhost:6379
+      ML_SERVER_URL: http://localhost:9999   # deliberately nothing listening; the stub binds it
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npx eslint .
+      - run: npm run migrate up
+      # contract.test.js       every response validates against openapi.yaml
+      # no-python.test.js      dependency tree contains no model runtime
+      # inference-client.test.js  timeout, single retry, breaker opens at five failures
+      - run: node --test tests/
+
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # openapi.yaml is the only contract in a repo with no TypeScript, so it is linted in its
+      # own job: a malformed spec means ajv validates nothing and every contract test passes
+      # vacuously.
+      - run: npx @redocly/cli@latest lint openapi.yaml

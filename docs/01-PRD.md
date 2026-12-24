@@ -96,7 +96,7 @@ in [15-SCOPE-AND-LIMITS](15-SCOPE-AND-LIMITS.md).
 | Constraint | Implication |
 |---|---|
 | Datasets are small (475–13,130 compounds) | Heavy regularisation; pretrained or frozen components; expect trees to be competitive |
-| Local GPU: HP Victus laptop, NVIDIA RTX 3050 or 3060 (4–6 GB VRAM), 32 GB RAM, Ubuntu dual-boot | Training runs locally; every run must fit in 4 GB VRAM so the lower-spec case works. No cloud dependency. |
+| Local GPU: HP Victus laptop, NVIDIA RTX 3060 Laptop (6 GB VRAM), 32 GB RAM, Ubuntu dual-boot | Training runs locally; every run must fit in 4 GB VRAM, a deliberate ceiling below the 6 GB available. No cloud dependency. |
 | Single developer, part time | Phases must be independently completable; each gate leaves a shippable state |
 | Author's primary stack is JavaScript, Go and Java | Python scaffolding should be explicit and well-tested rather than clever |
 
@@ -106,13 +106,14 @@ in [15-SCOPE-AND-LIMITS](15-SCOPE-AND-LIMITS.md).
 |---|---|---|
 | OQ-1 | Hours per week available | Calendar only |
 | OQ-2 | Whether phase 6 (serving) is in the final deliverable | Phase 6 only |
-| OQ-3 | Exact GPU model — run `nvidia-smi` to confirm VRAM | Batch-size defaults only |
 
 ## 9. Decided
 
 | Decision | Value | Record |
 |---|---|---|
 | The 2024 write-up does not constrain the implementation | Free to redesign | — |
+| Exact GPU — closes OQ-3 | NVIDIA RTX 3060 Laptop, 6144 MiB, driver 595.112.07, confirmed by `nvidia-smi` on 2026-12-24. The 4 GB cap in NFR-2 stays as a deliberate ceiling. | [02-SRS](02-SRS.md) NFR-2 |
+| Single-molecule latency target | 500 ms for the ADMET profile, feasibility excluded and opt-in. The original 200 ms predated any model and is unreachable with 22 single-task heads. | [02-SRS](02-SRS.md) NFR-7 |
 | Repository shape | Research layout now; six-directory monorepo from phase 6 | [ADR-0008](adr/0008-monorepo-shape.md) |
 | Backend stack | Node + Express, plain JavaScript; Python only in `ml/` | [ADR-0009](adr/0009-node-backend-python-inference.md) |
 | Frontend | Next.js, plain JavaScript, hosted separately from the backend | [ADR-0009](adr/0009-node-backend-python-inference.md) |

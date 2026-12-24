@@ -1,0 +1,28 @@
+# Hand-written, and the single source of truth for the HTTP surface (08-REPO-STRUCTURE,
+# boundary 3). Nothing is generated from it and nothing is type-checked against it at build
+# time, because there is no TypeScript here -- so validation happens at RUNTIME, on both ends of
+# every request. ajv checks requests and responses in the backend; src/lib/api.js asserts shapes
+# in the frontend.
+#
+# In a TypeScript repo the compiler catches drift. Here, nothing does unless this schema is
+# enforced at runtime, which makes this file more important than it would otherwise be, not less.
+
+openapi: 3.1.0
+
+info:
+  title: ADMET platform API
+  version: 0.1.0
+  description: |
+    Predicts 22 ADMET endpoints for a small molecule. Values are model predictions from
+    measured data; druglikeness values are computed deterministically and are labelled as such.
+    There are no user accounts (ADR-0011).
+
+servers:
+  - url: /v1
+
+# TODO: paths and schemas. Each path is implemented by exactly one route + controller pair, and
+# every response below is asserted by tests/contract.test.js.
+paths: {}
+
+components:
+  schemas: {}

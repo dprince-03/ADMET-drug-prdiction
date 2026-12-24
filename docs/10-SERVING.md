@@ -174,6 +174,16 @@ CREATE TABLE jobs (
     finished_at TIMESTAMPTZ
 );
 
+CREATE TABLE name_resolutions (
+    id            BIGSERIAL PRIMARY KEY,
+    query_norm    TEXT NOT NULL UNIQUE,   -- lowercased, whitespace-collapsed query
+    query_raw     TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('single','combination_product','ambiguous','not_found')),
+    components    JSONB NOT NULL,         -- [] when not_found
+    source        TEXT NOT NULL CHECK (source IN ('opsin','pubchem')),
+    resolved_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX ON predictions (molecule_id, model_version_id);
 CREATE INDEX ON jobs (status, created_at);
 ```
@@ -182,6 +192,9 @@ CREATE INDEX ON jobs (status, created_at);
 - `UNIQUE (molecule_id, model_version_id)` makes repeat submissions idempotent.
 - `model_card` is stored, not referenced, so a prediction stays explainable even if the artefact
   is deleted.
+- `name_resolutions` caches by `query_norm`, so PubChem is called once per distinct name. `not_found`
+  is cached too — a novel compound asked for twice should not cost two round trips. Storing the raw
+  query alongside the normalised one keeps the cache debuggable when a lookup surprises someone.
 - The RDKit PostgreSQL cartridge would enable substructure search over stored molecules. Out of
   scope until everything else works.
 
@@ -228,7 +241,7 @@ production.
 
 | ID | Requirement |
 |---|---|
-| S-1 | Single-molecule inference under 200 ms on CPU, excluding model load |
+| S-1 | Single-molecule ADMET profile under 500 ms on CPU, excluding model load and feasibility ([02-SRS](02-SRS.md) NFR-7) |
 | S-2 | Models loaded once at inference-service startup, never per request |
 | S-3 | Batch jobs processed by the worker, never in the request path |
 | S-4 | Rate limited at Nginx and again in Express |

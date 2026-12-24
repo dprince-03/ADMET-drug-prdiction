@@ -1,0 +1,63 @@
+# Cleaning policy. The order of these steps is load-bearing: canonicalisation happens before
+# tokenisation, deduplication and storage, always (04-DATA §174). Changing the order changes
+# which molecules survive, so it is fixed here rather than left to the caller.
+
+# ── Parsing ──────────────────────────────────────────────────────────────────────
+# A molecule RDKit cannot parse is dropped and logged. It is never "repaired" by guesswork.
+sanitise: true
+# Keep the largest organic fragment and discard counter-ions (salts, solvents). A measured
+# property belongs to the parent compound, not to its sodium.
+strip_salts: true
+# Neutralise charges where the neutral form is unambiguous.
+neutralise: true
+
+# ── Identity ─────────────────────────────────────────────────────────────────────
+# The canonical SMILES is what gets stored and tokenised. The InChIKey is the deduplication
+# key and the train/test overlap key — the phase 1 gate asserts no InChIKey appears in both
+# splits of any of the 22 datasets.
+canonicalise: true
+inchikey: true
+
+# ── Deduplication ────────────────────────────────────────────────────────────────
+# Duplicates within an endpoint are collapsed by InChIKey. When the duplicated rows disagree
+# on the label, `aggregate` decides the outcome:
+#   median — robust to a single bad replicate, the default for regression
+#   mean   — only when replicates are known to be well behaved
+#   drop   — discard the whole conflicting group, the conservative choice
+# Classification endpoints collapse by majority and drop ties; see `conflict_tolerance`.
+deduplicate: true
+aggregate: median
+# Regression duplicates whose spread exceeds this many standard deviations of the endpoint are
+# treated as a genuine disagreement rather than noise, and dropped with a reason recorded.
+conflict_tolerance: 2.0
+
+# ── Filters ──────────────────────────────────────────────────────────────────────
+# Bounds are deliberately loose. These remove things that are not small molecules at all
+# (polymers, peptide chains, single atoms), not things that are merely unusual. A tight filter
+# here silently narrows the applicability domain the model is later judged on.
+min_heavy_atoms: 3
+max_heavy_atoms: 150
+# Elements outside organic chemistry's working set. A molecule containing anything not on this
+# list is dropped: the featurisers have no sensible embedding for it and the GNN would be
+# extrapolating from a single example.
+# Quoted deliberately. Under YAML 1.1 a bare `N` resolves to boolean false, and a parser that
+# does so turns this list into one containing `False` instead of nitrogen -- which would silently
+# drop almost every drug-like molecule in the benchmark. OmegaConf reads it correctly unquoted,
+# but this file is plain YAML that other tools may also read, and the failure is invisible.
+allowed_elements: ["H", "B", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Se", "Br", "I"]
+# Mixtures that survive salt-stripping with more than one organic fragment remain ambiguous —
+# the label cannot be attributed to one structure.
+drop_multi_fragment: true
+
+# ── Scaffolds ────────────────────────────────────────────────────────────────────
+# Bemis–Murcko scaffold, computed once at clean time and stored, because the validation split
+# is scaffold-based and must be reproducible from the stored data alone.
+scaffold: bemis_murcko
+# Molecules with no ring system have an empty Murcko scaffold. Grouping them all under "" would
+# put every acyclic compound in one split; treat each as its own scaffold instead.
+empty_scaffold_as_singleton: true
+
+# ── Logging ──────────────────────────────────────────────────────────────────────
+# Every drop is written to paths.drop_log with its reason. The log is hashed per run (R-4) so
+# a change in the data is visible in the tracker, not just on disk.
+log_drops: true

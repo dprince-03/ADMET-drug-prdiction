@@ -1,0 +1,88 @@
+# The three featurisers (05-MODELS §2-4). Written to disk once, then reused by every run —
+# featurisation is deterministic given this config, so recomputing it per run would only burn
+# CPU and risk drift between runs.
+#
+# The phase 1 gate reads its expected shapes from this file: aspirin must round-trip to 13
+# nodes, 26 directed edges, `tokens.max_len` token ids and `fingerprint.shape`. If you change a
+# number here, the gate's expectation moves with it — that is the point. Nothing downstream
+# hardcodes a dimension.
+
+# ── Graph, for the GINE branch ───────────────────────────────────────────────────
+graph:
+  # Node features (9) and edge features (4), exactly as 05-MODELS §2 specifies. The names are
+  # the contract between the featuriser and the model's embedding layers; the model reads its
+  # input dimensions from the length of these lists rather than from a constant.
+  node_features:
+    - atomic_num        # embedded, not one-hot: ~12 elements survive cleaning
+    - degree
+    - formal_charge
+    - hybridisation     # one-hot
+    - aromatic
+    - total_num_hs
+    - in_ring
+    - chirality         # tag, preserved from the canonical SMILES
+    - atomic_mass       # scaled
+  edge_features:
+    - bond_type         # one-hot
+    - conjugated
+    - in_ring
+    - stereo
+  # PyG stores an undirected molecular graph as two directed edges per bond. Aspirin's 13 bonds
+  # therefore become 26 entries in edge_index — the number the gate checks.
+  undirected_as_bidirectional: true
+  # Hydrogens stay implicit. Explicit Hs triple the node count for no measured benefit on these
+  # endpoints and would break the gate's 13-node expectation.
+  explicit_hydrogens: false
+
+# ── Tokens, for the BiLSTM branch ────────────────────────────────────────────────
+tokens:
+  # Chemistry-aware regex: `Cl`, `Br`, bracketed atoms and ring digits are single tokens. A
+  # character-level split would make `Cl` into a chlorine-free carbon followed by an L.
+  tokeniser: chem_regex
+  max_len: 128
+  padding: right
+  # Sequences longer than max_len are truncated and the truncation is logged. Truncation is
+  # rare on these endpoints; a sudden rise in the count means a dataset changed shape.
+  truncate: true
+  specials: ["<pad>", "<unk>", "<bos>", "<eos>"]
+  # The vocabulary is built from the TRAINING SPLIT ONLY (05-MODELS §58). Building it over the
+  # whole dataset leaks test-set structure into the model's input space — the same class of
+  # silent leak as fitting a scaler before splitting (CLAUDE.md §6). An unseen symbol at test
+  # time maps to <unk>, which is the honest outcome.
+  vocab_from: train_only
+  min_frequency: 1
+
+# ── Fingerprint and descriptors, for the CNN branch and the XGBoost baseline ─────
+fingerprint:
+  kind: ecfp
+  radius: 2             # ECFP4 — the diameter is twice the radius, hence the 4
+  n_bits: 2048
+  # Reshaped for the CNN as a 32x64 single-channel image. 32 * 64 must equal n_bits; the
+  # featuriser asserts this rather than trusting the two to stay in step.
+  shape: [1, 32, 64]
+  count_simulation: false
+
+descriptors:
+  # The ~200 RDKit descriptors, standardised. These are INPUT FEATURES ONLY. Not one of them
+  # may ever become a training label — that is the failure this entire project exists to avoid
+  # (CLAUDE.md §1). MolWt, MolLogP, TPSA, NumHDonors and NumHAcceptors are permitted here and
+  # forbidden as `y`.
+  source: rdkit_all
+  # Descriptors that return inf or NaN on valid molecules, or that are constant across the
+  # training fold, carry no signal and destabilise the scaler.
+  drop_constant: true
+  drop_non_finite: true
+  # StandardScaler fitted on the TRAIN FOLD ONLY, then applied to validation and test
+  # (CLAUDE.md §6). The fitted scaler is saved beside the features so serving reuses the exact
+  # training-time statistics rather than refitting on whatever it is asked to predict.
+  scaler: standard
+  scaler_fit_on: train_only
+
+# ── Execution ────────────────────────────────────────────────────────────────────
+# Featurisation is CPU-bound and embarrassingly parallel. 32 GB RAM is generous here, so use
+# physical cores minus one (09-EXPERIMENT-PROTOCOL §9); null lets the pipeline detect it.
+num_workers: null
+# Written once and reused. Set `overwrite: true` to force a rebuild after changing this file —
+# the pipeline will otherwise reuse features whose config no longer matches, so the stored
+# features carry a hash of this block and a mismatch is refused rather than silently ignored.
+overwrite: false

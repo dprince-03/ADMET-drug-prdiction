@@ -107,8 +107,8 @@ admet-platform/
 │  │  │  ├─ error.js
 │  │  │  └─ ratelimit.js
 │  │  ├─ lib/chem.js             #   RDKit.js (wasm) for SMILES validation
-│  │  └─ config/config.js        #   env parsing; no value read from process.env elsewhere
-│  ├─ job/                       #   the batch worker
+│  │  └─ config.js               #   env parsing; no value read from process.env elsewhere
+│  ├─ worker/                    #   the batch worker
 │  │  └─ index.js                #   batch job processor
 │  └─ tests/
 │

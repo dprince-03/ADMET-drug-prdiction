@@ -1,0 +1,60 @@
+# Path-filtered so a CSS change does not install PyTorch (20-CI §2).
+name: ml
+
+on:
+  push:
+    branches: [main]
+    paths: ['ml/**', '.github/workflows/ml.yml']
+  pull_request:
+    paths: ['ml/**', '.github/workflows/ml.yml']
+
+defaults:
+  run:
+    working-directory: ml
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --extra dev --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src/
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --extra dev --frozen
+
+      # The tests that matter (08-REPO-STRUCTURE). Named individually so a failure says which
+      # guarantee broke, not merely that "the suite" is red.
+      #   test_featurisers              aspirin -> 13 nodes, 26 directed edges
+      #   test_splits                   no InChIKey or scaffold spans train and test
+      #   test_masked_loss              unlabelled heads contribute zero gradient
+      #   test_no_scaler_leak           scalers never see validation or test
+      #   test_no_computed_labels       no RDKit descriptor is used as y
+      #   test_feasibility_not_sascore  the same failure, feasibility edition
+      #   test_reproducibility          same config + seed -> same metrics
+      - run: uv run pytest -m "not slow" -v
+
+  smoke-train:
+    # The highest-value job in the whole pipeline (20-CI). Two epochs over 100 rows catches shape
+    # errors, config typos and broken collates in ninety seconds -- failures that otherwise
+    # surface eight hours into an overnight sweep.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --extra dev --frozen
+      - run: uv run admet train model trainer=debug data=dili model=fusion_all

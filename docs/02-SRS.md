@@ -80,18 +80,20 @@ Requirements are numbered and testable. `FR` = functional, `NFR` = non-functiona
 | FR-36 | M | The system shall export a versioned model release containing checkpoints, fitted scalers, vocabulary and a model card. |
 | FR-37 | M | The inference service shall load one pinned model version at startup, never per request. |
 | FR-38 | M | Every stored prediction shall reference the model version that produced it. |
+| FR-39 | C | The backend shall expose a name-resolution endpoint turning a compound or brand name into candidate structures, trying OPSIN before PubChem, caching by normalised query, and returning every match with its source and confidence rather than auto-selecting one ([16-BACKEND](16-BACKEND.md) §2). |
+| FR-40 | C | A structure obtained by name resolution shall never be predicted without an explicit user confirmation of that structure. Resolution and prediction shall remain separate requests. |
 
 ## 6. Non-functional requirements
 
 | ID | Priority | Requirement |
 |---|---|---|
 | NFR-1 | M | A run shall reproduce to within floating-point tolerance given the same config, seed and environment. |
-| NFR-2 | M | No single training run shall require more than 4 GB of GPU memory, so that the lower-spec local GPU (RTX 3050) is sufficient. Where a model cannot fit, gradient accumulation shall be used rather than raising the requirement. |
+| NFR-2 | M | No single training run shall require more than 4 GB of GPU memory, of the 6 GB available on the local RTX 3060 Laptop. The 4 GB figure is a deliberate ceiling, not the hardware limit: it leaves headroom for a second process and for thermal headroom on a laptop chassis. Where a model cannot fit, gradient accumulation shall be used rather than raising the requirement. |
 | NFR-3 | M | Full featurisation of the ADMET benchmark group shall complete in under 30 minutes on 2 CPU cores. |
-| NFR-4 | M | Training one endpoint with the full fusion model shall complete in under 30 minutes on the local RTX 3050/3060. |
+| NFR-4 | M | Training one endpoint with the full fusion model shall complete in under 30 minutes on the local RTX 3060 Laptop. |
 | NFR-5 | M | `ruff` and `mypy` shall pass on `src/admet/` with no errors. |
 | NFR-6 | M | The test suite shall pass before any phase gate is considered met. |
-| NFR-7 | S | Inference for a single molecule shall complete in under 200 ms on CPU, excluding model load. |
+| NFR-7 | S | The ADMET profile for a single molecule shall complete in under 500 ms on CPU, excluding model load and excluding feasibility. Twenty-two single-task forward passes cost 150–400 ms on their own ([16-BACKEND](16-BACKEND.md) §3), so the earlier 200 ms figure — written before any model existed — was unreachable by the architecture ADR-0007 chose. If phase 5's multi-task model performs comparably, the release should prefer it: 22 passes collapse to one, and 200 ms comes back within reach. Confirm by benchmark in phase 6; a miss is a finding, not a gate failure. |
 | NFR-8 | S | The repository shall install from `pyproject.toml` with a single command on Linux and macOS. |
 | NFR-9 | C | A containerised build shall start the serving stack with one `docker compose up`. |
 
@@ -124,3 +126,4 @@ Requirements are numbered and testable. `FR` = functional, `NFR` = non-functiona
 | AT-9 | Every backend response validates against its own schema in `openapi.yaml` | FR-35 |
 | AT-10 | A feasibility label never originates from `admet.chem.druglikeness` | FR-17c |
 | AT-11 | A released model loads from its card alone and reproduces the card's reported metrics | FR-36, SC-10 |
+| AT-12 | `/v1/predict` rejects a bare name; no code path reaches the model from a resolved name without a confirmed structure | FR-40 |

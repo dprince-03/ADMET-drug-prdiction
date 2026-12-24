@@ -1,0 +1,20 @@
+# MLflow with a SQLite backend (09-EXPERIMENT-PROTOCOL §4). No server to run, one file to back up.
+backend: mlflow
+uri: sqlite:///mlruns.db
+experiment: admet
+
+# `git_sha` is mandatory: a result that cannot be traced to a commit is not a result (R-2).
+# A dirty working tree is tagged `dirty` rather than refused, so exploratory runs still record
+# honestly instead of tempting anyone to commit noise just to launch a run.
+require_git_sha: true
+tag_dirty_tree: true
+
+# Logged for every run, per §4's table. The resolved Hydra config is flattened into params, so
+# a run's complete specification is recoverable from the tracker alone.
+log_resolved_config: true
+log_drop_log_hash: true     # R-4 — data changes are visible in the tracker
+log_gate_values: true       # the fusion gate's three weights, for the ablation story
+
+# Hardware is recorded so results are attributable to the machine that produced them
+# (09 §9: "record the result in the tracker's environment tags").
+log_environment_tags: true
