@@ -113,8 +113,8 @@ lists the equivalent targets across all three toolchains.
 
 ## Status
 
-**Phase 1 — data pipeline, in progress.** The toolchain, the scaffold and the raw data layer are in
-place; cleaning and featurisation are not written yet.
+**Phase 1 — data pipeline, complete and gated.** All 22 endpoints clean, featurise and pass the
+phase 1 gate. Phase 2 (the XGBoost control) is next.
 
 | Area | State |
 |---|---|
@@ -124,8 +124,12 @@ place; cleaning and featurisation are not written yet.
 | Hydra configs | `paths`, `clean`, `featuriser`, `tracking` groups, plus 22 endpoint configs generated from PyTDC's own metadata |
 | Raw data | All 22 TDC benchmarks in `data/raw/`, hash-verified — see the provenance note below |
 | `admet data download` | Implemented, with a source preflight and archive validation |
-| `clean.py`, featurisers, splits | **Not implemented** |
+| Cleaning | Implemented — parse, salt-strip, neutralise, canonicalise, InChIKey, dedupe, scaffold, tag; 883 drops across 22 endpoints, every one with a reason and the row arithmetic asserted |
+| Featurisers | Implemented — graph (GINE), chemistry-aware tokens, ECFP4, RDKit descriptors |
+| Splits | Implemented — TDC's split used as supplied; scaffold-disjoint validation carved per seed |
+| Phase 1 gate | **9/9 passing** (`admet data gate`) |
 | Models, baseline, feasibility, serving | **Not implemented** |
+| Tests | 66 passing, 6 declared-pending (`xfail`) for phase 3+ behaviour. The founding rule — no label is a computed quantity — is enforced by test, including a ridge probe that fails if any endpoint's labels are recoverable from RDKit descriptors |
 | CI | Six workflows, all green. Unimplemented behaviour is declared pending (`xfail` / `todo`), not silently passing |
 
 ### Data provenance — read before trusting a number

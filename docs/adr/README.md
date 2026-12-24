@@ -15,3 +15,4 @@ One file per decision that would otherwise be re-argued. Format: context, decisi
 | [0009](0009-node-backend-python-inference.md) | Node + Express backend with a Python inference service behind it | Accepted |
 | [0010](0010-per-endpoint-applicability-domain.md) | Applicability domain is per endpoint, graded, and threshold-calibrated per training set | Accepted |
 | [0011](0011-no-user-accounts.md) | No user accounts in v1; IP rate limiting, capability links, API keys if gating is needed | Accepted |
+| [0012](0012-cross-split-duplicates.md) | Standardisation collapses 30 molecules across the TDC split; the training-side copy is removed | Accepted |

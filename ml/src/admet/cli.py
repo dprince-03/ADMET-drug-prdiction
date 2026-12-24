@@ -39,6 +39,30 @@ app.add_typer(eval_app, name="eval")
 app.add_typer(feasibility_app, name="feasibility")
 
 
+def _configure_logging() -> None:
+    """One place for the CLI's logging setup, so every command reports the same way."""
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+
+def _endpoint_names(configs: Path) -> list[str]:
+    """The endpoint names, read from the generated config group rather than hardcoded.
+
+    Hardcoding 22 names here would be a second source of truth for the benchmark's membership,
+    and the generated configs are the first (CLAUDE.md section 2).
+    """
+    return sorted(p.stem for p in (configs / "data").glob("*.yaml"))
+
+
+def _endpoint_tasks(configs: Path) -> dict[str, str]:
+    """Map endpoint -> task, so classification duplicates collapse by majority not median."""
+    import yaml
+
+    tasks: dict[str, str] = {}
+    for path in (configs / "data").glob("*.yaml"):
+        tasks[path.stem] = str(yaml.safe_load(path.read_text()).get("task", "regression"))
+    return tasks
+
+
 # ── data ──────────────────────────────────────────────────────────────────────────
 @data_app.command("download")
 def data_download(
@@ -64,19 +88,89 @@ def data_download(
 
 
 @data_app.command("prepare")
-def data_prepare() -> None:
+def data_prepare(
+    dataset: str = typer.Option(
+        "all", "--dataset", help="One endpoint name, or 'all' for every processed endpoint."
+    ),
+    seed: int = typer.Option(0, "--seed", help="Controls the validation carve-out only."),
+    raw_dir: Path = typer.Option(Path("../data/raw"), help="The immutable raw layer."),
+    processed_dir: Path = typer.Option(Path("../data/processed")),
+    featurised_dir: Path = typer.Option(Path("../data/featurised")),
+    drop_log: Path = typer.Option(Path("../data/logs/drops.csv")),
+    val_fraction: float = typer.Option(0.1, help="Fraction of train_val held out for validation."),
+) -> None:
     """Clean and featurise. Writes the processed and featurised layers, plus the drop log."""
-    raise NotImplementedError
+    _configure_logging()
+    import yaml
+
+    from admet.data.prepare import prepare_dataset
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    clean_cfg = yaml.safe_load((configs / "clean" / "default.yaml").read_text())
+    featuriser_cfg = yaml.safe_load((configs / "featuriser" / "default.yaml").read_text())
+
+    names = _endpoint_names(configs) if dataset == "all" else [dataset]
+    tasks = _endpoint_tasks(configs)
+
+    # Start from a fresh drop log: appending across runs would double-count every drop and make
+    # the per-dataset arithmetic stop reconciling, which is the one thing the gate checks.
+    if drop_log.exists() and dataset == "all":
+        drop_log.unlink()
+
+    reports = []
+    for name in names:
+        report = prepare_dataset(
+            name,
+            raw_dir=raw_dir,
+            processed_dir=processed_dir,
+            featurised_dir=featurised_dir,
+            drop_log=drop_log,
+            clean_cfg=clean_cfg,
+            featuriser_cfg=featuriser_cfg,
+            task=tasks.get(name, "regression"),
+            seed=seed,
+            val_fraction=val_fraction,
+        )
+        reports.append(report)
+        typer.echo(
+            f"{report.dataset:34s} {report.raw_rows:>6} raw -> {report.cleaned_rows:>6} cleaned "
+            f"({report.dropped:>3} dropped, {report.merged:>3} merged)  "
+            f"train/val/test {report.train_rows}/{report.val_rows}/{report.test_rows}"
+        )
+
+    typer.echo("")
+    typer.echo(f"Prepared {len(reports)} endpoint(s). Drop log: {drop_log}")
+    if reports:
+        typer.echo(f"Drop log hash: {reports[-1].drop_log_hash}")
 
 
 @data_app.command("gate")
-def data_gate() -> None:
+def data_gate(
+    processed_dir: Path = typer.Option(Path("../data/processed")),
+    drop_log: Path = typer.Option(Path("../data/logs/drops.csv")),
+) -> None:
     """Run the phase 1 gate checks and exit non-zero on any failure.
 
     Non-zero matters: a gate that only prints is a gate that gets ignored once it is
     inconvenient, which is precisely when it is doing its job.
     """
-    raise NotImplementedError
+    _configure_logging()
+    import yaml
+
+    from admet.eval.gates import format_results, gate_phase_one
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    featuriser_cfg = yaml.safe_load((configs / "featuriser" / "default.yaml").read_text())
+
+    results = gate_phase_one(
+        config={"featuriser": featuriser_cfg},
+        processed_dir=processed_dir,
+        drop_log=drop_log,
+        expected_datasets=len(_endpoint_names(configs)),
+    )
+    typer.echo(format_results(results))
+    if any(not r.passed for r in results):
+        raise typer.Exit(code=1)
 
 
 # ── baseline ──────────────────────────────────────────────────────────────────────

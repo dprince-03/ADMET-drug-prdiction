@@ -138,11 +138,55 @@ Executed once, in this order, producing `data/processed/<dataset>.parquet`.
    not silently resolved.
 6. **Scaffold.** Bemis–Murcko scaffold computed and stored, for split verification and analysis.
 7. **Tag.** Each row tagged with its official TDC split (`train_val` or `test`).
-8. **Leakage check.** Assert no InChIKey appears in both partitions. Fail the pipeline if one does.
+8. **Cross-split duplicates.** Standardisation can map two rows TDC supplied as distinct molecules
+   onto one compound — a tautomer, a protonation variant, or a parent alongside its salt. The
+   training-side copy is removed and logged; the test row is never touched. 30 molecules across 7
+   endpoints, with the full evidence and reasoning in
+   [ADR-0012](adr/0012-cross-split-duplicates.md).
+9. **Leakage check.** Assert no InChIKey appears in both partitions. Fail the pipeline if one does.
+   This runs *after* step 8, so the guarantee holds regardless of that step's policy.
 
 Expect roughly 1–2% of rows to be dropped across public ADMET sets. The drop count per dataset is
 reported in the write-up; the gap between the published size and the trained size must be
 explainable.
+
+### What the first full run actually did
+
+Measured 2026-12-25 across all 22 endpoints: **873 drops in total** across 17 of them, reconciling
+exactly (`raw == cleaned + dropped + merged` for every endpoint, asserted by the pipeline).
+
+| Reason | Count | What these are |
+|---|---|---|
+| `no_organic_fragment` | 351 | Inorganic compounds — no carbon at all |
+| `duplicate_label_conflict` | 221 | Regression replicates disagreeing by more than `conflict_tolerance` σ |
+| `disallowed_element` | 165 | Organometallics — Al, Hg, Zn, Co, Sn |
+| `duplicate_label_tie` | 66 | Binary replicates split evenly; a tie says nothing about which label is right |
+| `too_few_heavy_atoms` | 38 | Single atoms and tiny fragments |
+| `cross_split_duplicate_removed_from_train` | 30 | See [ADR-0012](adr/0012-cross-split-duplicates.md) |
+| `too_many_heavy_atoms` | 2 | Polymers and peptide chains |
+
+Binary and regression endpoints resolve duplicates differently — majority with ties dropped, versus
+median within a spread tolerance — so the two reasons above are not interchangeable. The endpoint
+configs spell the task `binary`, not `classification`; `admet.tasks.is_classification` is the single
+place that mapping lives, and it raises on an unrecognised string rather than defaulting to
+regression.
+
+Two things are worth stating plainly rather than leaving for someone to rediscover:
+
+**`solubility_aqsoldb` drops 4.9%, well above the 1–2% expected above.** This is a property of that
+dataset, not a pipeline fault: AqSolDB is a *general* aqueous-solubility database, not a drug set,
+so it carries inorganic salts and organometallics (325 and 38 of its drops respectively). Those
+compounds are genuinely outside the applicability domain of every featuriser here. The consequence
+is that this endpoint's model is trained on the organic subset and must be described that way.
+
+**Deduplication is by InChIKey, so it is stricter than deduplication by SMILES.** The unique-SMILES
+counts in §3 are therefore an upper bound on the trained size: `caco2_wang` has 906 unique SMILES
+but 892 unique InChIKeys, because salt-stripping maps several salts onto one parent. Reconciling a
+trained size against §3 must account for this.
+
+A molecule that survives cleaning but whose label is merged with another's is **not** a drop. The
+pipeline reports merges separately and `n_replicates` records how many raw rows each surviving row
+represents, so the arithmetic closes without conflating the two.
 
 ## 7. Splits
 
@@ -166,9 +210,36 @@ test       --(untouched until final evaluation)-->
 |---|---|---|---|
 | `data/raw/` | CSV | TDC downloads, immutable | No |
 | `data/processed/` | Parquet | Cleaned, canonical, deduped, tagged | No |
-| `data/featurised/` | `.pt` or LMDB | Graphs, token ids, fingerprints, descriptors | No |
+| `data/featurised/` | `.pt`, `.npy`, `.json` | Graphs, token ids, fingerprints, descriptors | No |
 | `data/logs/drops.csv` | CSV | Every excluded row and why | Yes |
 | `results/` | Parquet | Metrics, gates, ablation grid | Yes |
+
+### The featurised layer is split in two
+
+```
+data/featurised/<dataset>/
+├─ graphs.pt                  # list of {x, edge_index, edge_attr, smiles}
+├─ fingerprints.npy           # [n, 1, 32, 64] uint8
+├─ descriptors_raw.npy        # [n, 210] float64, UNSCALED
+├─ descriptor_names.json
+└─ seed<k>/
+   ├─ fold_index.json         # row positions for train / val / test
+   ├─ vocab.json              # built from the TRAIN FOLD only
+   ├─ token_ids.npy           # [n, max_len] int64
+   ├─ token_mask.npy          # [n, max_len] int64
+   ├─ descriptors.npy         # [n, kept] float32, scaled
+   ├─ descriptor_keep.npy     # which columns survived selection
+   └─ descriptor_scaler.joblib
+```
+
+The division is not a storage optimisation, it is a leak boundary. Everything in the top level is a
+**pure function of the molecule**, so it is identical for every seed and written once. Everything
+under `seed<k>/` is **fitted on the train fold** — the vocabulary and the descriptor scaler both —
+and the train/validation carve-out varies by seed ([CLAUDE.md](../CLAUDE.md) §6). Sharing the second
+group across seeds would leak one fold's statistics into another's.
+
+The fold directories hold *indices*, not copies, so there is exactly one copy of each graph on disk
+however many seeds are prepared.
 
 Query the processed layer with DuckDB — no server, no import step:
 

@@ -76,6 +76,8 @@ dev = [
     "mypy>=1.13",
     "pandas-stubs",
     "types-tqdm",
+    # Read by cli.py and the tests to load the Hydra config groups as plain YAML.
+    "types-PyYAML",
 ]
 
 [project.scripts]
@@ -169,7 +171,20 @@ module = [
     "duckdb.*",
     "sklearn.*",
     "lightning.*",
+    "joblib.*",
 ]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# rdkit-stubs ships a stub with a syntax error of its own (a duplicate `self` parameter in
+# rdMolDescriptors.pyi), which aborts the whole run before our code is checked. Skipping the
+# follow means mypy treats rdkit as untyped instead of parsing that file. Revisit when the
+# stubs are fixed upstream; this is their bug, not ours.
+module = ["rdkit.*"]
+# follow_imports alone does not apply to stub files -- mypy follows those regardless -- so
+# follow_imports_for_stubs is what actually stops it parsing the broken .pyi.
+follow_imports = "skip"
+follow_imports_for_stubs = true
 ignore_missing_imports = true
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -197,3 +212,8 @@ environments = ["sys_platform == 'linux'"]
 # torch resolves against PyPI by default, which ships the CUDA 12 build on Linux. That is what
 # the RTX 3060 needs; no extra index is configured, so the lockfile stays portable.
 package = true
+
+[dependency-groups]
+dev = [
+    "types-pyyaml>=6.0.12.20261223",
+]
