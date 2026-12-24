@@ -15,7 +15,12 @@ directory. That resolved file, plus the seed, is the complete description of the
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 import typer
+
+from admet.data.download import DataSourceUnavailableError, download_all
 
 app = typer.Typer(
     add_completion=False,
@@ -36,9 +41,23 @@ app.add_typer(feasibility_app, name="feasibility")
 
 # ── data ──────────────────────────────────────────────────────────────────────────
 @data_app.command("download")
-def data_download() -> None:
+def data_download(
+    raw_dir: Path = typer.Option(Path("data/raw"), help="The immutable raw layer."),
+    force: bool = typer.Option(False, "--force", help="Re-download even if a local copy exists."),
+) -> None:
     """Pull all 22 TDC benchmarks into the raw layer. Idempotent."""
-    raise NotImplementedError
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        names = download_all(raw_dir, force=force)
+    except DataSourceUnavailableError as exc:
+        # Exit 1 with the explanation, not a traceback. The usual cause is a planned Dataverse
+        # outage, which is not a bug in this project and should not read like one.
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
+
+    typer.echo(f"Downloaded {len(names)} benchmarks into {raw_dir}")
+    for name in names:
+        typer.echo(f"  {name}")
 
 
 @data_app.command("prepare")

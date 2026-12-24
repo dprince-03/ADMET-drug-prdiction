@@ -48,6 +48,10 @@ dependencies = [
     # against numpy 1.26.4. Raise both together if PyTDC ever drops its numpy cap.
     "pyarrow>=21.0,<22",
     "duckdb>=1.1",
+    # Imported directly by data/download.py to preflight the TDC source before PyTDC writes to
+    # disk. PyTDC already pulls it in, but depending on a transitive dependency means the import
+    # breaks the day PyTDC drops it. Bounds match PyTDC's own so the two cannot disagree.
+    "requests>=2.31,<3",
     "numpy>=1.26.4,<2",                 # upper bound inherited from PyTDC
     "scipy>=1.14",
     # ── Interface ─────────────────────────────────────────────────────────────
@@ -122,6 +126,13 @@ ignore = [
     # docs wrong, which is a worse outcome than an unconventional alias.
     "N812",        # lowercase `lightning` imported as non-lowercase `L`
 ]
+
+[tool.ruff.lint.flake8-bugbear]
+# B008 exists to catch mutable defaults evaluated once at import, such as `def f(x=[])`. Typer
+# declares CLI options exactly that way — `def cmd(flag: bool = typer.Option(False))` — and the
+# objects it returns are inert descriptors, not shared mutable state. Declaring them immutable
+# keeps B008 switched on for the cases it was written for, rather than ignoring the rule.
+extend-immutable-calls = ["typer.Option", "typer.Argument"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests may print, may skip annotations, and may use magic numbers freely.
