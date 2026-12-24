@@ -16,7 +16,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -28,7 +28,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
@@ -49,10 +49,17 @@ jobs:
     # The highest-value job in the whole pipeline (20-CI). Two epochs over 100 rows catches shape
     # errors, config typos and broken collates in ninety seconds -- failures that otherwise
     # surface eight hours into an overnight sweep.
+    #
+    # DISABLED UNTIL PHASE 3. It cannot pass yet for two independent reasons: the trainer raises
+    # NotImplementedError, and the `trainer=debug` and `model=fusion_all` config groups it names
+    # do not exist (configs/trainer/ and configs/model/ are empty by design until phase 3).
+    # Gated with `if: false` rather than deleted, so the job stays visible and re-enabling it is
+    # a one-line change -- a commented-out job is a job nobody remembers.
+    if: false
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true

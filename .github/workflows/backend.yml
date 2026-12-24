@@ -39,7 +39,7 @@ jobs:
       ML_SERVER_URL: http://localhost:9999   # deliberately nothing listening; the stub binds it
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -47,16 +47,26 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
       - run: npx eslint .
-      - run: npm run migrate up
+      # Guarded: node-pg-migrate against an empty migrations directory is not a meaningful check,
+      # and the directory holds only a .gitkeep until the schema in 10-SERVING section 6 is written.
+      - name: Run migrations if any exist
+        run: |
+          if compgen -G "src/db/migrations/*.js" > /dev/null \
+            || compgen -G "src/db/migrations/*.sql" > /dev/null; then
+            npm run migrate up
+          else
+            echo "No migrations yet; skipping."
+          fi
+        shell: bash
       # contract.test.js       every response validates against openapi.yaml
       # no-python.test.js      dependency tree contains no model runtime
       # inference-client.test.js  timeout, single retry, breaker opens at five failures
-      - run: node --test tests/
+      - run: node --test
 
   openapi:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

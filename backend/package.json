@@ -1,7 +1,7 @@
 {
   "name": "backend",
   "version": "1.0.0",
-  "description": "ADMET-DL API. Node 22 + Express 5, plain JavaScript. Never loads a model — calls ml/server over HTTP (ADR-0009).",
+  "description": "ADMET-DL API. Node 22 + Express 5, plain JavaScript. Never loads a model \u2014 calls ml/server over HTTP (ADR-0009).",
   "type": "module",
   "main": "src/server.js",
   "engines": {
@@ -14,7 +14,7 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "worker": "node worker/index.js",
-    "test": "node --test tests/",
+    "test": "node --test",
     "lint": "eslint .",
     "migrate": "node-pg-migrate -m src/db/migrations"
   },
@@ -26,7 +26,9 @@
   "author": "Adejare Adedayo",
   "license": "ISC",
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "eslint": "^9.17.0",
+    "globals": "^17.15.1",
     "node-pg-migrate": "^7.9.0",
     "nodemon": "^3.1.11"
   },

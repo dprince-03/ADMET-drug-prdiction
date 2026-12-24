@@ -11,5 +11,4 @@
 #     a config bug.
 #   - worker shares the backend image and the same environment.
 #   - postgres carries the six tables in 10-SERVING §6; migrations run via node-pg-migrate.
-version: "3.9"
 services: {}

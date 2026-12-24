@@ -11,7 +11,7 @@ jobs:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # A release tag is cut from a clean tree, and the model card must exist or the workflow
       # fails (20-CI). Shipping an image whose predictions have no card means shipping numbers

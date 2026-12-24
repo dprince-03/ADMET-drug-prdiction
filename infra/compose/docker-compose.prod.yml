@@ -3,5 +3,4 @@
 # Tags are pinned to a released artefact version (ml/artifacts/v<MAJOR.MINOR.PATCH>/) so a
 # deployed prediction can always be traced back to the model card that describes it.
 
-version: "3.9"
 services: {}
