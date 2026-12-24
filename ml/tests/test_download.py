@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import zipfile
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -171,3 +172,33 @@ def test_download_one_rejects_an_unknown_name(
     monkeypatch.setattr(dl, "download_all", lambda *a, **k: ["caco2_wang", "dili"])
     with pytest.raises(KeyError, match="not a TDC ADMET benchmark"):
         dl.download_one("caco2_wan", tmp_path)
+
+
+def test_local_copy_skips_the_source_check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An already-populated raw layer must not consult the network.
+
+    Regression test. The first version of download_all preflighted before checking for a local
+    copy, so a fully populated raw layer still failed while Dataverse was down -- exactly the
+    situation the local copy exists to survive.
+    """
+    extracted = tmp_path / dl.GROUP_DIR / "caco2_wang"
+    extracted.mkdir(parents=True)
+    (extracted / "train_val.csv").write_text("Drug_ID,Drug,Y\na,CCO,1.0\n")
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("preflight must not run when a local copy exists")
+
+    monkeypatch.setattr(dl, "preflight", explode)
+
+    class _Group:
+        dataset_names: ClassVar[list[str]] = [f"ds{i}" for i in range(22)]
+
+    import sys
+    import types
+
+    module = types.ModuleType("tdc.benchmark_group")
+    module.admet_group = lambda path: _Group()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tdc.benchmark_group", module)
+
+    names = dl.download_all(tmp_path)
+    assert len(names) == 22

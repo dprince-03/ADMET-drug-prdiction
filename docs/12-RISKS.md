@@ -175,6 +175,59 @@ and fails to boot rather than serving unscaled output.
 
 ---
 
+## R-14 — The raw data came from an unofficial mirror, not from TDC
+
+**Likelihood L · Impact H · OPEN as of 2026-12-24**
+
+This is the one risk in this register that is **currently realised**, not hypothetical.
+
+Harvard Dataverse — the sole host of every TDC dataset — entered a scheduled outage for Harvard's
+winter break on 2026-12-24, answering `403` on every endpoint including `api/info/version`, with
+service expected to return gradually in the week of 2027-01-04. PyTDC has no second source, so the
+benchmark group could not be downloaded. `data/raw/` was instead populated from the `raw` revision
+of the Hugging Face dataset `bisectgroup/TDC_ADMET`, which publishes the upstream `admet_group.zip`
+verbatim alongside a SHA-256 manifest.
+
+The hazard is not that the mirror is obviously wrong — it is that the evidence it is *right* is
+indirect, and a benchmark's whole value is comparability with published numbers (CLAUDE.md §2). A
+mirror that silently differed by a handful of rows would still train, still score, and still be
+incomparable.
+
+Note that the same repository's **default `main` branch must not be used**: its own README
+describes RDKit-canonicalised, "NovoMolGen-standardized" SMILES with the test split de-leaked
+against a pretraining corpus. Those are modified splits and would breach CLAUDE.md §2. Only the
+`raw` revision is verbatim.
+
+*Evidence gathered at ingestion:*
+
+| Check | Result |
+|---|---|
+| Archive SHA-256 vs manifest | matches (`bd0005246cb6f167…`), 1,472,501 bytes |
+| All 44 CSVs vs manifest | 44 verified, 0 missing, 0 mismatched |
+| Archive internal timestamp | 2021-02-14, consistent with TDC's 2021 publication |
+| Row counts vs [04-DATA](04-DATA.md) §3 published sizes | 13 of 22 exact; the other 9 match exactly on **unique SMILES** |
+| Test-split proportion | exactly 20% on all 22, TDC's documented scaffold ratio |
+| Train/test molecule overlap | 0 across all 22 |
+| PyTDC load | `Found local copy...`, 22 benchmarks, schema `Drug_ID, Drug, Y` |
+
+The row-count agreement is the load-bearing evidence, because the manifest is published by the same
+party as the files and therefore establishes transfer integrity only. Reproducing TDC's published
+counts under deduplication across nine independent datasets — `ppbr_az` collapsing 2,790 rows to
+exactly 1,797 unique SMILES — is not something an altered file would do by accident.
+
+*Mitigation:* `data/raw/provenance.json` and `admet_group.zip` are retained for audit. Once
+Dataverse returns, run `admet data download --force` against official TDC and confirm the archive
+hash is unchanged. Until that confirmation, no result from this data may be described as
+leaderboard-comparable in the write-up.
+
+*Trigger to escalate:* the official archive hash differs, or any dataset's row count changes after
+re-download. Either invalidates every number produced before the re-download, and the correct
+response is to rerun, not to reconcile.
+
+*Closes:* when the official download is verified. Related: [R-9](#r-9--tdc-package-or-dataset-changes-under-the-project).
+
+---
+
 ## Standing review
 
 The risk register is reviewed at each phase gate. R-1, R-2 and R-13 are re-checked by test at every

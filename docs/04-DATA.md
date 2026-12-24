@@ -43,6 +43,17 @@ That is the entire input. No 3D coordinates, no assay metadata, no protein targe
 
 Sizes and metrics as published on the TDC overview page, retrieved 23 December 2026.
 
+> **These are unique-compound counts, not row counts.** Measured against the actual split files on
+> 2026-12-24, 13 of the 22 match the row count exactly; the remaining 9 contain more rows than
+> this table lists, and match it exactly once duplicate SMILES are collapsed. `PPBR_AZ` is the
+> extreme case: 2,790 rows, 1,797 unique compounds. So a dataset whose file is "too big" is not
+> evidence of a corrupt download — the duplicates are in TDC's own distribution, and `clean.py`
+> removes them by InChIKey (`configs/clean/default.yaml`, `deduplicate: true`). Expect roughly
+> 1,200 deduplication drops in total across those 9 datasets, recorded in the drop log.
+>
+> This matters when re-verifying the table at the phase-2 gate ([12-RISKS](12-RISKS.md) R-9):
+> compare against unique compounds, or 9 of 22 will look wrong when they are not.
+
 | # | Dataset | ADMET stage | Task | Compounds | Metric |
 |---|---|---|---|---|---|
 | 1 | Caco2_Wang | Absorption | Regression | 906 | MAE |

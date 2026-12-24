@@ -42,7 +42,10 @@ app.add_typer(feasibility_app, name="feasibility")
 # ── data ──────────────────────────────────────────────────────────────────────────
 @data_app.command("download")
 def data_download(
-    raw_dir: Path = typer.Option(Path("data/raw"), help="The immutable raw layer."),
+    raw_dir: Path = typer.Option(
+        Path("../data/raw"),
+        help="The immutable raw layer. data/ is a sibling of ml/, not a child of it.",
+    ),
     force: bool = typer.Option(False, "--force", help="Re-download even if a local copy exists."),
 ) -> None:
     """Pull all 22 TDC benchmarks into the raw layer. Idempotent."""
