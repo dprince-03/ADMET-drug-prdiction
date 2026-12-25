@@ -113,6 +113,8 @@ def fold_to_graphs(fold: Fold, *, scaler: TargetScaler | None = None) -> list[Da
             # Kept as uint8 all the way to the encoder, which scales it. Converting to float32
             # here would quadruple what a batch holds in memory for no gain.
             data.image = torch.as_tensor(fold.images[i], dtype=torch.uint8).unsqueeze(0)
+        if fold.minimol is not None:
+            data.minimol = torch.as_tensor(fold.minimol[i], dtype=torch.float32).unsqueeze(0)
         graphs.append(data)
     return graphs
 
@@ -139,6 +141,7 @@ class AdmetDataModule(L.LightningDataModule):
         self.fingerprint_dim: int = 0
         self.vocab_size: int = 0
         self.has_images: bool = False
+        self.has_minimol: bool = False
         self.featurised_dir = featurised_dir
         self.processed_dir = processed_dir
         self.seed = seed
@@ -177,6 +180,7 @@ class AdmetDataModule(L.LightningDataModule):
         self.descriptor_dim = int(train.descriptors.shape[-1])
         self.fingerprint_dim = int(np.prod(train.fingerprints.shape[1:]))
         self.has_images = train.images is not None
+        self.has_minimol = train.minimol is not None
         # Read from the vocabulary file the fold was encoded with, not inferred from the ids
         # present. `max(id) + 1` would undersize the embedding whenever the train fold happens not
         # to use the highest-id token, and the first validation molecule that did use it would

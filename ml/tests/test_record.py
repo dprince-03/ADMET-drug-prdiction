@@ -8,7 +8,12 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from admet.training.record import append_parquet, data_hash, write_run_record
+from admet.training.record import (
+    REQUIRED_MINIMOL_FIELDS,
+    append_parquet,
+    data_hash,
+    write_run_record,
+)
 
 
 def _record(**overrides: object) -> dict[str, object]:
@@ -35,6 +40,30 @@ def test_run_record_round_trips(tmp_path: Path) -> None:
 def test_run_record_refuses_an_untraceable_result(tmp_path: Path, field: str) -> None:
     with pytest.raises(ValueError, match=field):
         write_run_record(_record(**{field: ""}), tmp_path / "runs.parquet")
+
+
+@pytest.mark.parametrize("field", REQUIRED_MINIMOL_FIELDS)
+def test_minimol_run_refuses_untraceable_embeddings(tmp_path: Path, field: str) -> None:
+    """Cached vectors sit between the model and the score, so they need the same discipline.
+
+    Re-extracting with another minimol version or changed extraction code silently changes every
+    number. A row that cannot name its extraction cannot be compared with any other row.
+    """
+    full = {
+        "branches": "minimol",
+        "minimol_version": "1.3.5",
+        "minimol_extraction_sha": "abc123",
+        "minimol_embedding_sha256": "deadbeef",
+    }
+    write_run_record(_record(**full), tmp_path / "ok.parquet")  # complete: accepted
+    with pytest.raises(ValueError, match=field):
+        write_run_record(_record(**{**full, field: ""}), tmp_path / "runs.parquet")
+
+
+def test_non_minimol_runs_need_no_embedding_provenance(tmp_path: Path) -> None:
+    """Twenty-one other configs never read the vectors; demanding their hash would be noise."""
+    write_run_record(_record(branches="gnn,lstm"), tmp_path / "runs.parquet")
+    assert (tmp_path / "runs.parquet").is_file()
 
 
 def test_run_record_appends_rather_than_overwrites(tmp_path: Path) -> None:

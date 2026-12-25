@@ -47,6 +47,11 @@ from admet.featurisers.descriptors import (
 from admet.featurisers.fingerprint import featurise_fingerprint
 from admet.featurisers.graph import featurise_graph, graph_to_dict
 from admet.featurisers.image import featurise_image, image_shape
+from admet.featurisers.minimol_embed import (
+    check_alignment,
+    embedding_path,
+    load_embedding_rows,
+)
 from admet.featurisers.tokens import encode, tokenise, would_truncate
 from admet.featurisers.vocab import build_vocab, save_vocab
 
@@ -393,6 +398,14 @@ class Fold:
     model that asks for the CNN branch without them fails loudly in the data module instead.
     """
 
+    minimol: npt.NDArray[np.float32] | None = None
+    """MiniMol embeddings, `[n, 512]`, or None when they have not been extracted.
+
+    Optional for the same reason as `images`: they come from a separate environment
+    (`envs/minimol-requirements.txt`), so a run that does not use the branch must not require
+    them. A model that asks for the MiniMol branch without them fails loudly in the data module.
+    """
+
     def __len__(self) -> int:
         return len(self.smiles)
 
@@ -438,6 +451,15 @@ def load_fold(
     if image_path.is_file():
         images = np.asarray(np.load(image_path, mmap_mode="r")[index], dtype=np.uint8)
 
+    # MiniMol embeddings are written by a script in another environment, so they may simply not
+    # be there. Checked for alignment first: the matrix is indexed by row position, and a matrix
+    # computed from a different set of molecules would pair each row with another molecule's
+    # representation without changing a single shape.
+    minimol: npt.NDArray[np.float32] | None = None
+    if embedding_path(dataset, root=featurised_dir).is_file():
+        check_alignment(dataset, frame["smiles"].tolist(), root=featurised_dir)
+        minimol = load_embedding_rows(dataset, index, root=featurised_dir)
+
     return Fold(
         dataset=dataset,
         split=split,
@@ -449,4 +471,5 @@ def load_fold(
         y=frame["y"].to_numpy()[index],
         smiles=[frame["smiles"].iloc[i] for i in index],
         images=images,
+        minimol=minimol,
     )

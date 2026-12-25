@@ -250,7 +250,7 @@ class AdmetLitModule(L.LightningModule):
             if not hasattr(batch, "minimol"):
                 raise ValueError(
                     "the minimol branch needs cached MiniMol embeddings, and this dataset was "
-                    "prepared without them. Run `admet featurise minimol` in the MiniMol "
+                    "prepared without them. Run `python -I scripts/extract_minimol.py` in the MiniMol "
                     "environment; the training environment does not carry graphium."
                 )
             encoded["minimol"] = self.minimol(batch.minimol)

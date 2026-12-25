@@ -28,6 +28,7 @@ import pandas as pd
 from lightning.pytorch.callbacks import Callback
 
 from admet.eval.metrics import direction
+from admet.featurisers.minimol_embed import embedding_provenance
 from admet.seeding import seed_everything
 from admet.training.record import (
     RunRecorder,
@@ -330,6 +331,13 @@ def train_one(
         ckpt_path="best" if best_path else None,
     )
     n_params = sum(p.numel() for p in module.parameters())
+    # Only for runs that actually read the vectors: every other config would carry three columns
+    # of provenance for an input it never saw.
+    minimol_provenance = (
+        embedding_provenance(dataset, root=Path(featurised_dir))
+        if "minimol" in module.branches
+        else {}
+    )
     write_run_record(
         {
             "run_id": run_id,
@@ -354,6 +362,7 @@ def train_one(
             "branches": ",".join(module.branches),
             "gates": json.dumps(module.test_gates),
             "config_values": repr(dict(sorted(model_cfg.items()))),
+            **minimol_provenance,
         },
         Path(results_dir) / "runs.parquet",
     )

@@ -229,13 +229,39 @@ def _inchikey(smiles: str) -> str:
         return ""
 
 
+#: Required on every row, whatever the model.
+REQUIRED_FIELDS = ("git_sha", "data_hash", "run_id")
+
+#: Required in addition when the run read cached MiniMol embeddings. Those vectors sit between
+#: the model and the result: re-extracting them with a different minimol version, environment or
+#: extraction code changes every downstream number, and without these three fields nothing in the
+#: results says which extraction a row came from. Same discipline as `data_hash`, extended to
+#: cover the new intermediate.
+REQUIRED_MINIMOL_FIELDS = (
+    "minimol_version",
+    "minimol_extraction_sha",
+    "minimol_embedding_sha256",
+)
+
+
 def write_run_record(record: dict[str, Any], path: Path) -> None:
-    """One row per run, appended. `git_sha` and `data_hash` are mandatory."""
-    missing = [key for key in ("git_sha", "data_hash", "run_id") if not record.get(key)]
+    """One row per run, appended. `git_sha` and `data_hash` are mandatory.
+
+    A run that used the MiniMol branch must additionally carry the embedding provenance; see
+    :data:`REQUIRED_MINIMOL_FIELDS`.
+    """
+    missing = [key for key in REQUIRED_FIELDS if not record.get(key)]
     if missing:
         raise ValueError(
             f"a run record without {missing} is not traceable to a commit and a dataset state, "
             "and is therefore not a result"
         )
+    if "minimol" in str(record.get("branches", "")).split(","):
+        missing = [key for key in REQUIRED_MINIMOL_FIELDS if not record.get(key)]
+        if missing:
+            raise ValueError(
+                f"a MiniMol run record without {missing} cannot say which extraction produced "
+                "its embeddings, so its score cannot be compared with any other row"
+            )
     flat = {k: (json.dumps(v) if isinstance(v, dict | list) else v) for k, v in record.items()}
     append_parquet(pd.DataFrame([flat]), path)
