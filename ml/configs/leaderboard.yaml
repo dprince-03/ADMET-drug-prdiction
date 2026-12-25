@@ -22,6 +22,23 @@
 # Spearman; 19 LD50_Zhu says "higher is better" for MAE). The metric and the sort order are taken
 # as authoritative, the footnotes as errors on their side.
 
+# AUDITED 2026-12-25, after a figure in this file was used to report a reproduction failure that
+# did not exist. Two checks were run over all 22 pages by
+# `scripts/audit_leaderboard_pages.py`, and both are reproducible:
+#
+#   1. Every page against every other, on (score, std) pairs. Of 231 pairs, 224 share nothing,
+#      six share exactly one value, and ONE shares sixteen: 03pgp and 04bioav, where the smaller
+#      table is an exact ordered subsequence of the larger. There is no middle ground.
+#   2. Every page's MiniMol entry against MiniMol's own Table 2 (`minimol_table2.yaml`). Of the 21
+#      pages carrying a MiniMol row, 20 agree within 0.035. 04bioav disagrees by 0.243.
+#
+# The transcription itself was then verified: all 22 recorded `top` scores and every recorded
+# `same_class` score match the live pages exactly. The error was never in the copying. A faithful
+# transcription of a wrong source is still wrong, which is why axis 2 exists.
+#
+# Only `bioavailability_ma` is affected. It is corrected below and the rejected value kept beside
+# it. Every other entry is unchanged.
+
 retrieved: "2026-12-25"
 source: "https://tdcommons.ai/benchmark/admet_group/overview/"
 
@@ -40,9 +57,19 @@ benchmarks:
     same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.918, std: 0.007, is_tree: false}
   bioavailability_ma:
     metric: roc-auc
-    top: {method: MiniMol, score: 0.942, std: 0.002}
-    # `Basic ML` at 0.818 is the closest thing to an untuned conventional model on this board.
-    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.918, std: 0.007, is_tree: false}
+    # CORRECTED 2026-12-25 after the page audit. See the header note. The live 04bioav page
+    # carries Pgp_Broccatelli's table: all 16 of its rows appear there with identical score, std
+    # and relative order. Everything previously recorded here for this endpoint came off that
+    # page and described the wrong benchmark. The paper's figure is used, per CLAUDE.md.
+    top: {method: "Leaderboard SOTA Jan 2024 (arXiv:2404.14986 Table 2)", score: 0.748, std: 0.033}
+    # REJECTED, kept visible: what the live page showed, and what was used until the audit.
+    live_page_rejected: {method: MiniMol, score: 0.942, std: 0.002, reason: "page serves Pgp_Broccatelli's table"}
+    # No same-class reference is available for this endpoint. The only published values that
+    # survive the audit are the paper's SOTA (0.748) and MiniMol's own 0.699 -- neither is a
+    # fingerprint-plus-tree or descriptor-plus-MLP entry. The previous `RDKit2D + MLP 0.918` was
+    # Pgp's RDKit2D + MLP row. Inventing a replacement would be the original error repeated, so
+    # this endpoint is excluded from the same-class comparison and reported as excluded.
+    same_class: null
   lipophilicity_astrazeneca:
     metric: mae
     top: {method: MiniMol, score: 0.456, std: 0.008}

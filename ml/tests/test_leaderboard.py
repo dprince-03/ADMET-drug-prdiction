@@ -68,6 +68,16 @@ def test_published_file_covers_every_endpoint_with_a_matching_metric() -> None:
         )
         for key in ("top", "same_class"):
             assert key in entry, f"{name}: no {key} entry"
+            if entry[key] is None:
+                # An explicit null is allowed -- an endpoint can genuinely have no
+                # comparable published entry -- but only when it is justified in place.
+                # Otherwise a reference could go missing silently, which is how the
+                # 2026-12-25 bioavailability_ma error would have slipped through again.
+                assert key == "same_class", f"{name}: {key} may not be null"
+                assert "live_page_rejected" in entry, (
+                    f"{name}: same_class is null with no record of what was rejected and why"
+                )
+                continue
             assert isinstance(entry[key]["score"], (int, float)), f"{name}: {key} score not numeric"
             assert entry[key]["method"], f"{name}: {key} has no method name"
 
@@ -158,7 +168,7 @@ def test_tree_based_comparisons_are_marked() -> None:
     trees = {
         name
         for name, entry in published["benchmarks"].items()
-        if entry["same_class"].get("is_tree")
+        if entry["same_class"] and entry["same_class"].get("is_tree")
     }
     # PPBR_AZ's rank-1 entry is literally "Gradient Boost"; caco2's rank-2 is "XG Boost".
     assert "ppbr_az" in trees
@@ -166,3 +176,53 @@ def test_tree_based_comparisons_are_marked() -> None:
     # And the MLP-on-descriptors comparisons must NOT claim to be trees.
     assert "herg" not in trees
     assert "dili" not in trees
+
+
+def test_an_endpoint_with_no_same_class_reference_is_reported_not_dropped(
+    tmp_path: Path,
+) -> None:
+    """`same_class: null` means no comparable published entry exists.
+
+    Pinned because of the 2026-12-25 audit: `bioavailability_ma`'s entire live leaderboard page
+    was found to be another benchmark's table, which left the endpoint with no same-class
+    reference at all. The endpoint must still appear, carrying its top comparison, with the gap
+    explicitly absent. Dropping it would hide an endpoint; substituting a figure would repeat the
+    error the audit uncovered.
+    """
+    path = _results(
+        [
+            {
+                "dataset": "bioavailability_ma",
+                "seed": 0,
+                "metric": "roc-auc",
+                "test_score": 0.678,
+                "val_score": 0.70,
+            }
+        ],
+        tmp_path / "r.parquet",
+    )
+    frame = compare(path, published_path=PUBLISHED)
+
+    assert len(frame) == 1, "the endpoint was dropped instead of reported"
+    row = frame.iloc[0]
+    assert row["dataset"] == "bioavailability_ma"
+    assert row["published_same_class"] is None
+    assert row["gap_vs_same_class"] is None
+    assert row["within_tolerance"] is None
+    # The paper's figure stands in for the rank-1 entry, so the row is not empty of reference.
+    assert row["published_top"] == pytest.approx(0.748)
+
+    # And it must render, rather than raising on a None in a float format spec.
+    text = format_comparison(frame)
+    assert "bioavailability_ma" in text
+    assert "No comparable published entry" in text
+
+
+def test_the_published_file_keeps_the_rejected_value_visible() -> None:
+    """The audited-away figure stays recorded, so the correction is auditable from the config."""
+    published = yaml.safe_load(PUBLISHED.read_text())
+    entry = published["benchmarks"]["bioavailability_ma"]
+    rejected = entry["live_page_rejected"]
+    assert rejected["score"] == pytest.approx(0.942)
+    assert "pgp" in rejected["reason"].lower()
+    assert entry["top"]["score"] == pytest.approx(0.748), "the paper's figure must be the one used"

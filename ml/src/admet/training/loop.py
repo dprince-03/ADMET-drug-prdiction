@@ -30,6 +30,7 @@ from lightning.pytorch.callbacks import Callback
 from admet.eval.metrics import direction
 from admet.featurisers.minimol_embed import embedding_provenance
 from admet.seeding import seed_everything
+from admet.training.artefacts import check_artefacts
 from admet.training.record import (
     RunRecorder,
     data_hash,
@@ -372,6 +373,20 @@ def train_one(
         },
         Path(results_dir) / "runs.parquet",
     )
+
+    # The run has reported its score by this point. Check that it also wrote what it says it
+    # wrote, rather than trusting that the code path ran: on 2026-12-25 a figure was found
+    # never to have rendered across every run, because its error was caught and logged at
+    # debug level. An exit status proves a process ended, not that a file exists.
+    promised = {
+        "the run record": Path(results_dir) / "runs.parquet",
+        "the per-epoch history": Path(results_dir) / "history.parquet",
+    }
+    if predictions_path:
+        promised["the test-set predictions"] = Path(predictions_path)
+    if best_path:
+        promised["the selected checkpoint"] = Path(best_path)
+    check_artefacts(promised, context=f"{dataset} seed {seed} ({model_name})")
 
     return TrainResult(
         dataset=dataset,

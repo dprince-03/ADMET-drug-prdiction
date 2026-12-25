@@ -1,0 +1,34 @@
+# Which live TDC page belongs to which benchmark.
+#
+# Read from the ADMET-group sidebar on 2026-12-25. The slugs are NOT derivable from the dataset
+# name or from a stable index: Pgp_Broccatelli is at /03pgp/ while /14pgp/ is a 404, and
+# Bioavailability_Ma is at /04bioav/ while /03bioavailability/ is a 404. They are recorded rather
+# than constructed, because a guessed slug that happens to resolve would point the audit at the
+# wrong benchmark -- which is the exact failure the audit exists to detect.
+
+retrieved: "2026-12-25"
+source: "https://tdcommons.ai/benchmark/admet_group/overview/"
+
+slugs:
+  caco2_wang: "01caco2"
+  hia_hou: "02hia"
+  pgp_broccatelli: "03pgp"
+  bioavailability_ma: "04bioav"
+  lipophilicity_astrazeneca: "05lipo"
+  solubility_aqsoldb: "06aqsol"
+  bbb_martins: "07bbb"
+  ppbr_az: "08ppbr"
+  vdss_lombardo: "09vdss"
+  cyp2c9_veith: "10cyp2c9i"
+  cyp2d6_veith: "11cyp2d6i"
+  cyp3a4_veith: "12cyp3a4i"
+  cyp2c9_substrate_carbonmangels: "13cyp2c9s"
+  cyp2d6_substrate_carbonmangels: "14cyp2d6s"
+  cyp3a4_substrate_carbonmangels: "15cyp3a4s"
+  half_life_obach: "16halflife"
+  clearance_hepatocyte_az: "17clhepa"
+  clearance_microsome_az: "18clmicro"
+  ld50_zhu: "19ld50"
+  herg: "20herg"
+  ames: "21ames"
+  dili: "22dili"

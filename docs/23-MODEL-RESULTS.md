@@ -326,18 +326,16 @@ Largest gains over XGBoost: `half_life_obach` 0.545 vs 0.183 spearman, `vdss_lom
 
 ### Against the published leaderboard
 
-> **Provisional, 2026-12-25.** Every figure in this subsection is computed against
-> `ml/configs/leaderboard.yaml`, transcribed from the live TDC pages. One of those pages is
-> demonstrably not showing its own dataset's results (see the retraction below), so the rest are
-> under audit. The counts here will be recomputed once each reference value has been checked
-> against its source paper. **Our measured scores are unaffected** — only what they are compared
-> against.
+> **Reference values audited 2026-12-26.** Where a source paper and the live TDC page disagree,
+> **both are recorded in `ml/configs/leaderboard.yaml` and the paper's value is used.** One page
+> was found to be serving another benchmark's table; see *The leaderboard audit* below. Our
+> measured scores are unchanged by any of it — only what they are compared against.
 
-Against the live-page reference as transcribed: 21 / 22 endpoints within 15% of the published
-same-class figure, median shortfall against rank-1 of 5.1%, 16 of 22 within 10% of rank-1, and
-two endpoints beating it (`clearance_hepatocyte_az` 0.540 vs 0.536, `ppbr_az` 7.294 vs 7.440).
-With `bioavailability_ma` corrected to MiniMol's published 0.699 that first count becomes 22 / 22,
-but the audit may move others.
+**21 / 21 endpoints with a comparable published entry are within 15% of the same-class figure.**
+`bioavailability_ma` is the twenty-second and is **excluded**, not failed: the audit left it with
+no same-class reference at all, and inventing a replacement would repeat the error the audit
+found. Median shortfall against rank-1 is 5.1%, 16 of 22 are within 10% of rank-1, and two
+endpoints beat it (`clearance_hepatocyte_az` 0.540 vs 0.536, `ppbr_az` 7.294 vs 7.440).
 
 On the seven endpoints where the live page shows **MiniMol as the rank-1 entry**, this is a
 reproduction test rather than a comparison — their paper also feeds the embeddings to a simple
@@ -427,6 +425,86 @@ published and is correct now; only the figure it was compared against has change
 check, the three-model agreement and the per-seed record are all still valid observations — they
 were simply aimed at the wrong target.
 
+## The leaderboard audit
+
+A reference value in this project's comparison table was wrong, and a result was reported as a
+reproduction failure because of it. The retraction is above. This section is the audit that
+followed, because the method generalises and the result is a finding about the benchmark rather
+than about us.
+
+### What was checked
+
+`ml/scripts/audit_leaderboard_pages.py`, over all 22 live pages, on two axes:
+
+1. **Every page against every other**, on `(score, std)` pairs. Two benchmarks measured on
+   different molecules cannot produce the same score *and* the same standard deviation to three
+   decimal places except by sharing a source.
+2. **Every page's MiniMol entry against MiniMol's own Table 2**, transcribed with provenance into
+   `ml/configs/minimol_table2.yaml`. A page can be internally consistent and still wrong, so
+   agreement between pages is not enough.
+
+### What it found
+
+Axis 1, across 231 pairs:
+
+| shared `(score, std)` pairs | number of page pairs |
+|---:|---:|
+| 0 | 224 |
+| 1 | 6 |
+| **16** | **1** |
+
+There is no middle ground. The single outlier is `03pgp` ↔ `04bioav`: **all 16 rows of the
+Pgp_Broccatelli leaderboard appear on the Bioavailability_Ma page with identical score, identical
+standard deviation and identical relative order**, with four rows interleaved by score that Pgp
+does not carry (MiniMol 0.942, CFA 0.928, ADMETrix 0.926, DeepMol 0.922). The datasets are 640 and
+1,212 compounds.
+
+Axis 2, across the 21 pages carrying a MiniMol row: 20 agree with the paper within 0.035.
+`04bioav` disagrees by **0.243** — seven times the next largest. The one page with no MiniMol row
+at all is `03pgp`, although MiniMol's paper reports a rank-1 0.994 for Pgp_Broccatelli.
+
+### What is proven and what is inferred
+
+Kept separate on purpose, because the distinction is the whole discipline here.
+
+- **Proven.** The row-level identity. Sixteen `(score, std)` pairs matching to three decimals
+  across two differently-sized benchmarks, in order, is not a coincidence any amount of
+  leaderboard drift produces.
+- **Proven.** The live `04bioav` MiniMol figure contradicts MiniMol's own paper by 0.243, and
+  `03pgp` omits a MiniMol row that the paper says exists.
+- **Inferred.** That the Bioavailability_Ma page is *serving Pgp_Broccatelli's table*. It is the
+  only explanation available for the evidence, but TDC states nothing of the kind, and it does
+  **not** account for everything: the four interleaved rows are not Pgp rows either, and MiniMol's
+  0.942 matches neither its paper's bioavailability figure (0.699) nor its paper's Pgp figure
+  (0.994). **What the 0.942 is remains unknown.**
+
+### What it says about our transcription
+
+Nothing bad, which is worth stating. All 22 recorded `top` scores and every recorded `same_class`
+score match the live pages exactly. The copying was faithful. **A faithful transcription of a
+wrong source is still wrong** — which is precisely why axis 2 exists and why axis 1 alone would
+have been false comfort.
+
+### Corroboration from the literature
+
+An end-user audit of these benchmarks ([bioRxiv
+2026.02.26.708193](https://www.biorxiv.org/content/10.64898/2026.02.26.708193v1.full), also in
+*JCIM*) independently reports that the largest and most systematic discrepancies between TDC's
+published values and reproduced ones fall on `bioavailability_ma`, and that the leaderboard
+carries no dataset or leaderboard versioning — so a figure cannot be pinned to a point in time.
+That is consistent with what the audit found, and it is why this is reported as a benchmark
+problem rather than a one-off typo.
+
+### What changed here as a result
+
+- `bioavailability_ma`'s reference is now the paper's **0.748 ± .033**, with the rejected 0.942
+  kept visible beside it and its reason recorded.
+- Its `same_class` is **null**. `compare` reports such an endpoint with its top comparison and an
+  explicitly absent gap, excluded from the tolerance count and named as excluded in the table
+  footer — it is neither dropped nor given a substituted figure. Two tests pin that.
+- A null reference is only permitted in the config when it carries a `live_page_rejected` record
+  saying what was rejected and why, so a reference cannot go missing silently.
+
 ### Reading caveats carried from the overlap measurement
 
 `bioavailability_ma` has 87.5% exact-key overlap with the unfiltered corpus and `dili` 78.1%.
@@ -434,3 +512,43 @@ MiniMol's authors removed ADMET test molecules before pretraining, so these are 
 but they are the endpoints where a surprisingly strong number would warrant the check from
 CLAUDE.md's "when you are unsure" rule. In the event, `bioavailability_ma` came in *low*, not
 high, which is the opposite of a contamination signature.
+
+## What else had never actually run
+
+`published_gap.png` was absent for weeks behind a `skipped:` line and a zero exit status. The
+general version of that question — *what else in this repository has never executed?* — was
+answered by measurement rather than by reading code: the suite was run under coverage, and every
+module below 60% was then **executed directly** against a synthetic input to see whether it works
+at all. Reading a code path is how the first bug survived; running it is the only check that counts.
+
+| module | statements | coverage | executed on 2026-12-26 | verdict |
+|---|---:|---:|---|---|
+| `eval/report.py` | 92 | **0%** | yes, against `minimol.parquet` | **works.** Had simply never been run. Output now committed as `results/report_minimol.md` |
+| `eval/plots.plot_gate_heatmap` | — | 0% | yes, against a synthetic gated record | **works.** Never rendered only because no fusion run exists yet |
+| `eval/gates.py` | 86 | **0%** | reachable via `admet gate phase-one` | not yet exercised; no test |
+| `feasibility/train.py` | 61 | **0%** | no | the retrosynthesis model is not trained — a known, documented gap |
+| `feasibility/lit_module.py` | 51 | **0%** | no | as above |
+| `cli.py` | 261 | **0%** | manually, throughout | no automated coverage of any command |
+
+Two real defects came out of it, both of the same shape — *the code path appeared to run and did
+not*:
+
+1. **`python -m admet.cli <anything>` exited 0 having done nothing.** `cli.py` had no
+   `if __name__ == "__main__"` guard, so the module was imported and the process ended
+   successfully without running a command. Found by regenerating the comparison table and noticing
+   the file's timestamp had not moved. Fixed; the console script was always the working path.
+2. **A skipped figure could not fail the command.** `admet eval plots` now checks that every
+   figure it reports having written exists and is non-empty, and **exits non-zero** if any figure
+   was skipped, unless `--allow-missing` is passed. A figure whose inputs genuinely do not exist
+   yet — a gate heatmap before any fusion run — is a real reason to skip, but it now has to be
+   asked for rather than assumed.
+
+The assertion itself is `src/admet/training/artefacts.py`. Every training run now ends by checking
+that its run record, per-epoch history, predictions and selected checkpoint are on disk and
+non-empty — a zero-byte file counts as missing, because matplotlib and pandas both create the file
+before writing it, so an interrupted write leaves a plausible path with nothing in it. All missing
+artefacts are reported in one error rather than one per run.
+
+**Still unexercised, stated rather than buried:** `eval/gates.py` has no test and has never been
+run in this session; the feasibility (retrosynthesis) modules are untrained and untested; and no
+CLI command has automated coverage. None of these has produced a number that appears in any table.

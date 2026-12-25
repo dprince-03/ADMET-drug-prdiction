@@ -1,0 +1,48 @@
+# MiniMol's own reported results, transcribed from the paper's Table 2.
+#
+# PROVENANCE: read from https://arxiv.org/html/2404.14986v1 on 2026-12-25. Kläser et al.,
+# "MiniMol: A Parameter-Efficient Foundation Model for Molecular Learning", arXiv:2404.14986.
+# These are the authors' own reported numbers, transcribed, not reproduced by us.
+#
+# WHY THIS FILE EXISTS. `leaderboard.yaml` holds what the live TDC pages display. On 2026-12-25
+# one of those pages (Bioavailability_Ma) was shown to be displaying another benchmark's table,
+# and a result in this repository was wrongly reported as a reproduction failure because of it.
+# A website is a second-hand source; the paper is the first-hand one. Where the two disagree,
+# BOTH are recorded and the paper's value is used, with the choice stated in the table caption.
+#
+# `sota_jan2024` is Table 2's "Leaderboard Jan. 2024 -- SOTA Result" column. The paper does not
+# define which entry that column holds beyond the caption's reference to the TOP5 leaderboard, so
+# it is recorded under the paper's own column name and not relabelled "rank 1".
+#
+# `rank` is Table 2's own per-endpoint rank for MiniMol, over a pool of 7 scores (TOP5 leaderboard
+# entries, MolE, MiniMol) -- NOT a rank against the full live leaderboard.
+
+retrieved: "2026-12-25"
+source: "https://arxiv.org/abs/2404.14986"
+table: "Table 2"
+
+benchmarks:
+  caco2_wang:                     {metric: mae,      size: 906,    sota_jan2024: 0.276, sota_std: 0.005, minimol: 0.324, minimol_std: 0.012, rank: 7}
+  bioavailability_ma:             {metric: roc-auc,  size: 640,    sota_jan2024: 0.748, sota_std: 0.033, minimol: 0.699, minimol_std: 0.008, rank: 6}
+  lipophilicity_astrazeneca:      {metric: mae,      size: 4200,   sota_jan2024: 0.467, sota_std: 0.006, minimol: 0.455, minimol_std: 0.001, rank: 1}
+  solubility_aqsoldb:             {metric: mae,      size: 9982,   sota_jan2024: 0.761, sota_std: 0.025, minimol: 0.750, minimol_std: 0.012, rank: 1}
+  hia_hou:                        {metric: roc-auc,  size: 578,    sota_jan2024: 0.989, sota_std: 0.001, minimol: 0.994, minimol_std: 0.003, rank: 1}
+  pgp_broccatelli:                {metric: roc-auc,  size: 1212,   sota_jan2024: 0.938, sota_std: 0.002, minimol: 0.994, minimol_std: 0.002, rank: 1}
+  bbb_martins:                    {metric: roc-auc,  size: 1975,   sota_jan2024: 0.920, sota_std: 0.006, minimol: 0.923, minimol_std: 0.002, rank: 1}
+  ppbr_az:                        {metric: mae,      size: 1797,   sota_jan2024: 7.526, sota_std: 0.106, minimol: 7.807, minimol_std: 0.188, rank: 4}
+  vdss_lombardo:                  {metric: spearman, size: 1130,   sota_jan2024: 0.713, sota_std: 0.007, minimol: 0.570, minimol_std: 0.015, rank: 7}
+  cyp2c9_veith:                   {metric: pr-auc,   size: 12092,  sota_jan2024: 0.859, sota_std: 0.001, minimol: 0.819, minimol_std: 0.001, rank: 4}
+  cyp2d6_veith:                   {metric: pr-auc,   size: 13130,  sota_jan2024: 0.790, sota_std: 0.001, minimol: 0.718, minimol_std: 0.003, rank: 5}
+  cyp3a4_veith:                   {metric: pr-auc,   size: 12328,  sota_jan2024: 0.916, sota_std: 0.000, minimol: 0.878, minimol_std: 0.001, rank: 5}
+  cyp2c9_substrate_carbonmangels: {metric: pr-auc,   size: 666,    sota_jan2024: 0.441, sota_std: 0.033, minimol: 0.481, minimol_std: 0.013, rank: 1}
+  cyp2d6_substrate_carbonmangels: {metric: pr-auc,   size: 664,    sota_jan2024: 0.736, sota_std: 0.024, minimol: 0.726, minimol_std: 0.006, rank: 2}
+  cyp3a4_substrate_carbonmangels: {metric: roc-auc,  size: 667,    sota_jan2024: 0.667, sota_std: 0.019, minimol: 0.644, minimol_std: 0.006, rank: 6}
+  half_life_obach:                {metric: spearman, size: 667,    sota_jan2024: 0.576, sota_std: 0.025, minimol: 0.493, minimol_std: 0.002, rank: 7}
+  clearance_hepatocyte_az:        {metric: spearman, size: 1102,   sota_jan2024: 0.536, sota_std: 0.020, minimol: 0.448, minimol_std: 0.006, rank: 4}
+  clearance_microsome_az:         {metric: spearman, size: 1020,   sota_jan2024: 0.630, sota_std: 0.010, minimol: 0.652, minimol_std: 0.007, rank: 1}
+  ld50_zhu:                       {metric: mae,      size: 7385,   sota_jan2024: 0.552, sota_std: 0.009, minimol: 0.588, minimol_std: 0.010, rank: 3}
+  herg:                           {metric: roc-auc,  size: 648,    sota_jan2024: 0.880, sota_std: 0.002, minimol: 0.849, minimol_std: 0.007, rank: 6}
+  ames:                           {metric: roc-auc,  size: 7255,   sota_jan2024: 0.871, sota_std: 0.002, minimol: 0.856, minimol_std: 0.001, rank: 5}
+  dili:                           {metric: roc-auc,  size: 475,    sota_jan2024: 0.925, sota_std: 0.005, minimol: 0.944, minimol_std: 0.007, rank: 1}
+
+# MiniMol's own mean rank over the 7-score pool: 3.6 (MolE: 5.4).

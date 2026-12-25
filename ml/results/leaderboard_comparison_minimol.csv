@@ -1,7 +1,7 @@
 dataset,metric,ours,ours_std,published_top,published_same_class,same_class_method,same_class_is_tree,gap_vs_same_class,within_tolerance
 ames,roc-auc,0.8417,0.0049,0.871,0.823,RDKit2D + MLP (DeepPurpose),False,-0.0228,True
 bbb_martins,roc-auc,0.9117,0.0163,0.924,0.908,Lantern RADR Random Forest,True,-0.0041,True
-bioavailability_ma,roc-auc,0.6783,0.0296,0.942,0.918,RDKit2D + MLP (DeepPurpose),False,0.2612,False
+bioavailability_ma,roc-auc,0.6783,0.0296,0.748,,,False,,
 caco2_wang,mae,0.3085,0.0118,0.256,0.274,XG Boost,True,0.1259,True
 clearance_hepatocyte_az,spearman,0.5398,0.0244,0.536,0.382,RDKit2D + MLP (DeepPurpose),False,-0.4131,True
 clearance_microsome_az,spearman,0.5872,0.0139,0.63,0.625,RFStacker,True,0.0606,True

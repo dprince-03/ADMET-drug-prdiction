@@ -418,6 +418,12 @@ def eval_plots(
     ),
     dataset: str = typer.Option("caco2_wang", "--dataset", help="Endpoint for the loss curves."),
     model: str = typer.Option("fusion_all", "--model", help="Config for gates and loss curves."),
+    allow_missing: bool = typer.Option(
+        False,
+        "--allow-missing",
+        help="Exit 0 even if a figure could not be drawn. Without it, a skipped figure "
+        "fails the command -- see src/admet/training/artefacts.py for why.",
+    ),
 ) -> None:
     """Draw the figures: loss curves, gate heatmap, ablation grid, published-gap."""
     _configure_logging()
@@ -460,14 +466,37 @@ def eval_plots(
             lambda: plot_endpoint_comparison(comparison, out=out_dir / "published_gap.png"),
         ),
     ]
+    skipped: list[str] = []
     for name, draw in figures:
         try:
             written.append(draw())
         except (ValueError, FileNotFoundError, KeyError) as error:
-            typer.echo(f"{name} skipped: {error}")
+            skipped.append(f"{name}: {error}")
 
     for path in written:
         typer.echo(f"wrote {path}")
+
+    # Every figure that did render must exist on disk: returning a path is not evidence of a
+    # file. `published_gap.png` was absent for weeks behind a `skipped:` line that scrolled
+    # past with a zero exit status, so a skip now ends the command non-zero unless it is
+    # explicitly allowed. A figure whose inputs do not exist yet is a real reason to skip --
+    # hence the flag -- but it has to be asked for, not assumed.
+    from admet.training.artefacts import check_artefacts
+
+    check_artefacts(
+        {f"the {p.stem} figure": p for p in written},
+        context="admet eval figures",
+    )
+    if skipped:
+        typer.echo("")
+        for line in skipped:
+            typer.echo(f"NOT DRAWN -- {line}")
+        if not allow_missing:
+            typer.echo(
+                "\nRe-run with --allow-missing if these figures are genuinely not available "
+                "yet (for example a gate heatmap before any fusion run)."
+            )
+            raise typer.Exit(1)
 
 
 @eval_app.command("leaderboard")
@@ -528,9 +557,7 @@ def eval_applicability(
                 seed=seed,
             )
             fingerprints = np.asarray(fold.fingerprints, dtype=np.uint8)
-            thresholds[dataset] = calibrate(
-                dataset, train_fingerprints=fingerprints, sample=sample
-            )
+            thresholds[dataset] = calibrate(dataset, train_fingerprints=fingerprints, sample=sample)
         except (FileNotFoundError, ValueError) as error:
             # Reported, not swallowed: a silently missing endpoint becomes a served molecule with
             # no domain verdict at all, which looks like confidence.
@@ -761,3 +788,10 @@ def export(
         copy_weights=not no_weights,
     )
     typer.echo(f"wrote {card}")
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised by `python -m admet.cli`
+    # Without this, `python -m admet.cli eval leaderboard ...` imports the module, runs nothing
+    # and exits 0 -- a plausible invocation that silently succeeds while doing no work. Found on
+    # 2026-12-26 when a regenerated comparison table turned out not to have been regenerated.
+    app()

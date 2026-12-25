@@ -12,6 +12,7 @@ set is touched once per seed per endpoint regardless (CLAUDE.md section 5).
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +102,31 @@ def compare(
             )
 
         same = entry["same_class"]
+        if same is None:
+            # An endpoint can have no comparable published entry -- `bioavailability_ma` has
+            # none that survives the 2026-12-25 page audit. Report it with its top comparison
+            # and an explicitly absent same-class gap, rather than dropping it from the table or
+            # substituting a figure. A missing reference is a fact about the leaderboard; a
+            # substituted one would be a fact we invented.
+            logger.warning(
+                "%s has no same-class published entry; reporting it with no same-class gap", name
+            )
+            rows.append(
+                {
+                    "dataset": name,
+                    "metric": metric,
+                    "ours": round(mean, 4),
+                    "ours_std": round(std, 4),
+                    "published_top": same_or_none(entry.get("top")),
+                    "published_same_class": None,
+                    "same_class_method": None,
+                    "same_class_is_tree": False,
+                    "gap_vs_same_class": None,
+                    "within_tolerance": None,
+                }
+            )
+            continue
+
         gap = _relative_gap(mean, float(same["score"]), metric)
         rows.append(
             {
@@ -132,14 +158,20 @@ def format_comparison(frame: pd.DataFrame, *, tolerance: float = TOLERANCE) -> s
         f"{'class':>9s} {'top':>7s} {'gap':>8s}  within {tolerance:.0%}",
         "-" * 100,
     ]
+
+    def cell(value: object, spec: str) -> str:
+        """A number, or a visible blank where there is no reference to compare against."""
+        width = int("".join(c for c in spec.split(".")[0] if c.isdigit()) or 0)
+        missing = value is None or (isinstance(value, float) and math.isnan(value))
+        return f"{'-':>{width}s}" if missing else format(value, spec)
+
     for row in frame.itertuples(index=False):
-        gap = row.gap_vs_same_class
         verdict = "-" if row.within_tolerance is None else ("yes" if row.within_tolerance else "NO")
         tree = "" if not getattr(row, "same_class_is_tree", False) else " *"
         lines.append(
             f"{row.dataset:32s} {row.metric:>9s} {row.ours:>9.4f} {row.ours_std:>7.4f} "
-            f"{row.published_same_class:>9.3f} {row.published_top:>7.3f} "
-            f"{gap:>+8.1%}  {verdict}{tree}"
+            f"{cell(row.published_same_class, '>9.3f')} {cell(row.published_top, '>7.3f')} "
+            f"{cell(row.gap_vs_same_class, '>+8.1%')}  {verdict}{tree}"
         )
 
     matched = frame[frame["within_tolerance"].notna()]
@@ -152,6 +184,13 @@ def format_comparison(frame: pd.DataFrame, *, tolerance: float = TOLERANCE) -> s
     losses = matched.loc[~matched["within_tolerance"].astype(bool), "dataset"].tolist()
     if losses:
         lines.append(f"Short of same-class on: {', '.join(losses)}")
+    unmatched = frame.loc[frame["within_tolerance"].isna(), "dataset"].tolist()
+    if unmatched:
+        # Stated outright rather than left to be inferred from a count of 21 where 22 were
+        # expected. An endpoint with no reference is a fact about the leaderboard.
+        lines.append(
+            f"No comparable published entry, excluded from the count: {', '.join(unmatched)}"
+        )
     lines.append("")
     lines.append(
         "* = the published comparison is a genuinely tree-based method. Unmarked rows compare "
