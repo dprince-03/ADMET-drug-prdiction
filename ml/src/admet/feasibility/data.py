@@ -21,6 +21,8 @@ from pathlib import Path
 import pandas as pd
 from rdkit import Chem, RDLogger
 
+from admet.feasibility.tokeniser import tokenise_reaction
+
 logger = logging.getLogger(__name__)
 
 #: Atom-map annotations, e.g. the ``:12`` in ``[CH3:12]``.
@@ -28,6 +30,13 @@ ATOM_MAP = re.compile(r":\d+(?=])")
 
 #: Fractions for the split this module generates. See the warning in `load_uspto`.
 SPLIT_FRACTIONS = (0.8, 0.1, 0.1)
+
+#: 13-FEASIBILITY section 3: reactions with more than two reactants are rare and dominate the
+#: error, so they are dropped rather than learned badly.
+MAX_REACTANTS = 2
+
+#: Longer than this is dropped, not truncated: a truncated SMILES is not a molecule.
+MAX_TOKENS = 150
 
 SOURCE_URL = (
     "https://raw.githubusercontent.com/connorcoley/retrosim/master/"
@@ -70,14 +79,19 @@ def canonicalise(smiles: str) -> str | None:
     return str(Chem.MolToSmiles(molecule))
 
 
-def _assign_split(reaction_id: str, index: int) -> str:
-    """Deterministic split from a hash of the reaction id.
+def _assign_split(product: str) -> str:
+    """Deterministic split from a hash of the PRODUCT.
 
-    Hashed rather than taken in file order, so the split does not track whatever ordering the
-    source happens to carry (the file is grouped by reaction class, and a positional split would
-    put whole classes in test).
+    Keyed on the product, not the reaction id, so that every reaction making the same molecule
+    lands in the same split. That makes 13-FEASIBILITY section 3 step 5 -- no product in both
+    train and test -- true by construction rather than true if the check happens to pass. USPTO
+    contains the same product reached by different routes, and splitting those across train and
+    test would be the ADMET scaffold-leak in another costume.
+
+    Hashed rather than taken in file order because the file is grouped by reaction class, so a
+    positional split would put whole classes in test.
     """
-    key = f"{reaction_id}:{index}".encode()
+    key = product.encode()
     bucket = int(hashlib.sha256(key).hexdigest()[:8], 16) / 0xFFFFFFFF
     train, validation, _ = SPLIT_FRACTIONS
     if bucket < train:
@@ -106,7 +120,7 @@ def parse_reaction_smiles(rxn: str) -> tuple[str, str] | None:
     return product, reactants
 
 
-def load_uspto(raw_dir: Path) -> pd.DataFrame:
+def load_uspto(raw_dir: Path, *, drop_log: Path | None = None) -> pd.DataFrame:
     """Parse USPTO-50k into (product, reactants) pairs with the canonical split.
 
     .. warning::
@@ -133,40 +147,92 @@ def load_uspto(raw_dir: Path) -> pd.DataFrame:
 
     RDLogger.DisableLog("rdApp.*")
     rows: list[Reaction] = []
-    unparseable = 0
+    # 13-FEASIBILITY section 3 step 6: every drop is counted and written out, so a shrinking
+    # dataset is visible in a file rather than inferred from a row count that looks plausible.
+    drops = {
+        "unparseable": 0,
+        "degenerate": 0,
+        "too_many_reactants": 0,
+        "too_long": 0,
+        "duplicate": 0,
+    }
+    seen: set[tuple[str, str]] = set()
+
     try:
-        for index, record in enumerate(frame.to_dict("records")):
+        for record in frame.to_dict("records"):
             parsed = parse_reaction_smiles(str(record["rxn_smiles"]))
             if parsed is None:
-                unparseable += 1
+                drops["unparseable"] += 1
                 continue
             product, reactants = parsed
+
             if product == reactants:
-                # A "reaction" whose product equals its reactants teaches the model to copy
-                # its input, which is the single easiest way to score well and learn nothing.
-                unparseable += 1
+                # A "reaction" whose product equals its reactants teaches the model to copy its
+                # input, which is the single easiest way to score well and learn nothing.
+                drops["degenerate"] += 1
                 continue
-            reaction_id = str(record["id"])
+
+            if len(reactants.split(".")) > MAX_REACTANTS:
+                drops["too_many_reactants"] += 1
+                continue
+
+            if (
+                len(tokenise_reaction(product)) > MAX_TOKENS
+                or len(tokenise_reaction(reactants)) > MAX_TOKENS
+            ):
+                # Dropped, never truncated. A truncated SMILES is not a molecule.
+                drops["too_long"] += 1
+                continue
+
+            key = (product, reactants)
+            if key in seen:
+                drops["duplicate"] += 1
+                continue
+            seen.add(key)
+
             rows.append(
                 Reaction(
-                    reaction_id=reaction_id,
+                    reaction_id=str(record["id"]),
                     product=product,
                     reactants=reactants,
                     reaction_class=int(record.get("class", 0) or 0),
-                    split=_assign_split(reaction_id, index),
+                    split=_assign_split(product),
                 )
             )
     finally:
         RDLogger.EnableLog("rdApp.*")
 
-    result = pd.DataFrame([vars(row) for row in rows])
-    counts = result["split"].value_counts().to_dict()
+    columns = ["reaction_id", "product", "reactants", "reaction_class", "split"]
+    # An all-dropped input yields a frame with no columns at all, and the checks below would
+    # then fail on a missing key rather than report an empty result.
+    result = pd.DataFrame([vars(row) for row in rows], columns=columns)
+
+    # Step 5, verified rather than assumed. _assign_split keys on the product so this cannot
+    # fail, which is exactly why it is asserted: a later change to the split rule that
+    # reintroduced the leak would be caught here and not in the results.
+    train_products = set(result.loc[result["split"] == "train", "product"])
+    test_products = set(result.loc[result["split"] == "test", "product"])
+    overlap = train_products & test_products
+    if overlap:
+        raise ValueError(
+            f"{len(overlap)} product(s) appear in both train and test, e.g. "
+            f"{sorted(overlap)[:3]}. The split must not separate routes to the same molecule."
+        )
+
+    if drop_log is not None:
+        drop_log.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            [{"reason": reason, "count": count} for reason, count in drops.items()]
+            + [{"reason": "kept", "count": len(result)}]
+        ).to_csv(drop_log, index=False)
+        logger.info("drop counts written to %s", drop_log)
+
     logger.info(
-        "USPTO-50k: %d raw -> %d usable (%d unparseable or degenerate); split %s",
+        "USPTO-50k: %d raw -> %d usable; drops %s; split %s",
         len(frame),
         len(result),
-        unparseable,
-        counts,
+        {reason: count for reason, count in drops.items() if count},
+        result["split"].value_counts().to_dict(),
     )
     return result
 

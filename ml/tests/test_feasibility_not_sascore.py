@@ -176,3 +176,82 @@ def test_load_uspto_documents_that_its_split_is_not_canonical() -> None:
     """
     doc = inspect.getdoc(feasibility_data.load_uspto) or ""
     assert "not" in doc.lower() and "canonical" in doc.lower()
+
+
+# ------------------------------------------------- the documented preprocessing (13-FEASIBILITY §3)
+
+
+def _raw(tmp_path: Path, rows: list[dict[str, object]]) -> Path:
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    pd.DataFrame(rows).to_csv(raw_dir / "uspto50k_retrosim.csv", index=False)
+    return raw_dir
+
+
+def test_split_is_keyed_on_the_product_so_routes_cannot_straddle_it() -> None:
+    """Two routes to the same molecule must land in the same split."""
+    from admet.feasibility.data import _assign_split
+
+    assert _assign_split("CC(=O)Oc1ccccc1C(=O)O") == _assign_split("CC(=O)Oc1ccccc1C(=O)O")
+
+
+def test_reactions_with_more_than_two_reactants_are_dropped(tmp_path: Path) -> None:
+    """13-FEASIBILITY §3 step 3: rare, and they dominate the error."""
+    from admet.feasibility.data import load_uspto
+
+    raw = _raw(
+        tmp_path,
+        [
+            {"id": "a", "class": 1, "rxn_smiles": "CCO.CCN.CCC.CCCC>>CC(=O)OCC"},
+            {"id": "b", "class": 1, "rxn_smiles": "CCO.CCN>>CC(=O)OCC"},
+        ],
+    )
+    frame = load_uspto(raw)
+    assert len(frame) == 1
+    assert frame["reaction_id"].tolist() == ["b"]
+
+
+def test_duplicate_reactions_are_dropped(tmp_path: Path) -> None:
+    """Step 4. A duplicate is a free extra copy of one example, which quietly reweights it."""
+    from admet.feasibility.data import load_uspto
+
+    raw = _raw(
+        tmp_path,
+        [
+            {"id": "a", "class": 1, "rxn_smiles": "CCO.CCN>>CC(=O)OCC"},
+            {
+                "id": "b",
+                "class": 1,
+                "rxn_smiles": "OCC.NCC>>CC(=O)OCC",
+            },  # same, written differently
+        ],
+    )
+    assert len(load_uspto(raw)) == 1
+
+
+def test_drop_counts_are_written(tmp_path: Path) -> None:
+    """Step 6: a shrinking dataset should be visible in a file, not inferred."""
+    from admet.feasibility.data import load_uspto
+
+    raw = _raw(
+        tmp_path,
+        [
+            {"id": "a", "class": 1, "rxn_smiles": "CCO.CCN.CCC.CCCC>>CC(=O)OCC"},
+            {"id": "b", "class": 1, "rxn_smiles": "CCO.CCN>>CC(=O)OCC"},
+        ],
+    )
+    log = tmp_path / "logs" / "uspto_drops.csv"
+    load_uspto(raw, drop_log=log)
+
+    counts = dict(pd.read_csv(log).itertuples(index=False, name=None))
+    assert counts["too_many_reactants"] == 1
+    assert counts["kept"] == 1
+
+
+def test_overlong_reactions_are_dropped_not_truncated(tmp_path: Path) -> None:
+    """A truncated SMILES is not a molecule."""
+    from admet.feasibility.data import MAX_TOKENS, load_uspto
+
+    long_chain = "C" * (MAX_TOKENS + 40)
+    raw = _raw(tmp_path, [{"id": "a", "class": 1, "rxn_smiles": f"CCO.CCN>>{long_chain}O"}])
+    assert len(load_uspto(raw)) == 0
