@@ -490,6 +490,56 @@ def eval_leaderboard(
     typer.echo(f"Wrote {out}")
 
 
+@eval_app.command("applicability")
+def eval_applicability(
+    featurised_dir: Path = typer.Option(Path("../data/featurised"), "--featurised-dir"),
+    processed_dir: Path = typer.Option(Path("../data/processed"), "--processed-dir"),
+    out: Path = typer.Option(
+        Path("artifacts/applicability.json"), "--out", help="Per-endpoint thresholds."
+    ),
+    seed: int = typer.Option(0, "--seed", help="Which fold to calibrate from."),
+    sample: int = typer.Option(2000, "--sample", help="Molecules to sample per endpoint."),
+) -> None:
+    """Calibrate each endpoint's applicability-domain thresholds (ADR-0010).
+
+    From the TRAINING fold only. Calibrating on test would be the same leak as fitting a scaler
+    before splitting: the thresholds would know about the molecules they are meant to judge.
+    """
+    _configure_logging()
+    import numpy as np
+
+    from admet.data.prepare import load_fold
+    from admet.eval.applicability import calibrate, save_thresholds
+
+    datasets = sorted(path.stem for path in processed_dir.glob("*.parquet"))
+    thresholds: dict[str, dict[str, float]] = {}
+    skipped: list[str] = []
+
+    for dataset in datasets:
+        try:
+            fold = load_fold(
+                dataset,
+                split="train",
+                featurised_dir=featurised_dir,
+                processed_dir=processed_dir,
+                seed=seed,
+            )
+            fingerprints = np.asarray(fold.fingerprints, dtype=np.uint8)
+            thresholds[dataset] = calibrate(
+                dataset, train_fingerprints=fingerprints, sample=sample
+            )
+        except (FileNotFoundError, ValueError) as error:
+            # Reported, not swallowed: a silently missing endpoint becomes a served molecule with
+            # no domain verdict at all, which looks like confidence.
+            logging.getLogger(__name__).warning("%s skipped: %s", dataset, error)
+            skipped.append(dataset)
+
+    save_thresholds(thresholds, out)
+    typer.echo(f"calibrated {len(thresholds)} endpoint(s) -> {out}")
+    if skipped:
+        typer.echo(f"skipped {len(skipped)}: {', '.join(skipped)}")
+
+
 @eval_app.command("report")
 def eval_report(
     results: Path = typer.Option(Path("results/ablation.parquet"), "--results"),

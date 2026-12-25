@@ -12,15 +12,21 @@ persistence and rate limiting (08-REPO-STRUCTURE, module boundaries).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
 
+import numpy as np
+import numpy.typing as npt
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from serve.loader import LoadedModel, load_version
 
 from admet.chem.druglikeness import describe
+
+# Verified by serve/tests/test_boundary.py to pull in no training machinery.
+from admet.eval.applicability import tanimoto_to_set
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +76,61 @@ class InferResponse(BaseModel):
 #: Set at startup by `startup()`. None until a release has loaded.
 _MODEL: LoadedModel | None = None
 
+#: Per-endpoint applicability thresholds, calibrated by `admet eval applicability`. Empty until
+#: that file is present -- the service still serves, and simply reports no domain verdict, which
+#: is honest. Inventing a global threshold here would be worse than saying nothing.
+_DOMAIN: dict[str, dict[str, float]] = {}
+
+#: The training fingerprints each endpoint's thresholds were calibrated against. A threshold
+#: alone cannot place a molecule -- it has to be compared to something -- so an endpoint with
+#: thresholds but no reference set is reported as uncalibrated rather than quietly dropped.
+_REFERENCE: dict[str, npt.NDArray[np.uint8]] = {}
+
+
+def applicability_path() -> Path:
+    return Path(os.environ.get("ADMET_APPLICABILITY", "artifacts/applicability.json"))
+
+
+def reference_path() -> Path:
+    """Directory of ``<endpoint>.npy`` training fingerprints, written by `admet export`."""
+    return Path(os.environ.get("ADMET_REFERENCE", "artifacts/reference"))
+
+
+def load_applicability() -> tuple[
+    dict[str, dict[str, float]], dict[str, npt.NDArray[np.uint8]]
+]:
+    """Read the calibrated thresholds and whatever reference sets are present.
+
+    A missing file is not an error. The service is still useful without a domain verdict, and
+    starting anyway while reporting no verdict is honest; refusing to start would take the
+    computed values down with it for no good reason.
+    """
+    path = applicability_path()
+    if not path.is_file():
+        logger.warning("no applicability thresholds at %s; no domain verdict will be served", path)
+        return {}, {}
+
+    thresholds: dict[str, dict[str, float]] = json.loads(path.read_text(encoding="utf-8"))
+    reference: dict[str, npt.NDArray[np.uint8]] = {}
+    root = reference_path()
+
+    for endpoint in thresholds:
+        candidate = root / f"{endpoint}.npy"
+        if candidate.is_file():
+            # Stored bit-PACKED: 2048 uint8 per molecule is eight times larger than it needs to
+            # be, and these ship inside a release (108 MB unpacked, 13.5 MB packed). Unpacked
+            # once here rather than per request, since a request would otherwise unpack the whole
+            # reference set to answer one molecule.
+            packed = np.load(candidate)
+            reference[endpoint] = np.unpackbits(packed, axis=1)[:, :2048].astype(np.uint8)
+
+    logger.info(
+        "applicability: %d endpoint(s) calibrated, %d with reference fingerprints",
+        len(thresholds),
+        len(reference),
+    )
+    return thresholds, reference
+
 
 def artifacts_root() -> Path:
     return Path(os.environ.get("ADMET_ARTIFACTS", "artifacts/releases"))
@@ -87,7 +148,12 @@ def startup() -> None:
     the process. The distinction matters to an orchestrator: a crash loop hides the reason, while
     a running process reporting `ready: false` with a message states it.
     """
-    global _MODEL
+    global _MODEL, _DOMAIN, _REFERENCE
+
+    # Loaded first and independently of the release: the domain verdict depends on the training
+    # folds, not on any checkpoint, so it is available even when no model is.
+    _DOMAIN, _REFERENCE = load_applicability()
+
     version = model_version()
     if not version:
         logger.warning("MODEL_VERSION is unset; serving computed values only")
@@ -124,6 +190,43 @@ def ready() -> dict[str, object]:
     }
 
 
+def assess_domain(smiles: str) -> dict[str, object]:
+    """Band this molecule against each endpoint's training fold (ADR-0010).
+
+    Returns the Tanimoto NUMBER beside the band, deliberately. Measured on the real folds, a
+    small diverse endpoint such as DILI calibrates to an `in` floor of 0.345, which a C20 alkane
+    clears -- so on those endpoints the band alone overstates what is known and the number is
+    where the information is. See the implementation note in ADR-0010.
+    """
+    if not _DOMAIN:
+        return {}
+
+    from admet.eval.applicability import band_for
+
+    try:
+        from admet.featurisers.fingerprint import featurise_fingerprint
+    except ImportError:  # pragma: no cover - the serve extra may omit the featuriser
+        return {}
+
+    query = np.asarray(featurise_fingerprint(smiles), dtype=np.uint8).reshape(-1)
+    verdicts: dict[str, object] = {}
+
+    for endpoint, thresholds in _DOMAIN.items():
+        reference = _REFERENCE.get(endpoint)
+        if reference is None:
+            # Thresholds without the fingerprints they were calibrated against cannot place a
+            # molecule; the endpoint is reported as uncalibrated rather than silently omitted.
+            verdicts[endpoint] = {"band": "unknown", "reason": "reference fingerprints absent"}
+            continue
+        similarity = float(tanimoto_to_set(query, reference).max())
+        verdicts[endpoint] = {
+            "band": band_for(similarity, thresholds),
+            "similarity": round(similarity, 4),
+            "n_train": int(thresholds.get("n_train", 0)),
+        }
+    return verdicts
+
+
 @app.post("/infer", response_model=InferResponse)
 def infer(request: InferRequest) -> InferResponse:
     """Predict the full ADMET profile for one molecule.
@@ -137,6 +240,7 @@ def infer(request: InferRequest) -> InferResponse:
         raise HTTPException(status_code=422, detail=f"could not parse SMILES: {request.smiles!r}")
 
     computed = describe(smiles)
+    applicability = assess_domain(smiles)
 
     predictions: dict[str, object] = {}
     if _MODEL is not None:
@@ -154,7 +258,7 @@ def infer(request: InferRequest) -> InferResponse:
         smiles=smiles,
         predictions=predictions,
         computed=computed,
-        applicability={},
+        applicability=applicability,
         feasibility=None,
         model_version=_MODEL.version if _MODEL else "",
     )

@@ -22,6 +22,12 @@ ml/artifacts/stage1/*_vocab.json
 ml/mlruns.db
 ml/mlruns/
 ml/artifacts/releases/*/admet/
+
+# Applicability-domain reference fingerprints: 13.5 MB of training data, regenerable from the
+# featurised folds with `admet eval applicability`. The thresholds JSON is small but is also
+# regenerated, and committing it would let a stale copy outlive the folds it was calibrated from.
+ml/artifacts/reference/
+ml/artifacts/applicability.json
 ml/artifacts/releases/*/baseline/
 ml/artifacts/releases/*/feasibility/
 ml/artifacts/releases/*/preprocessing/
