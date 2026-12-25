@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from lightning.pytorch.callbacks import Callback
 
 from admet.eval.metrics import direction
 from admet.seeding import seed_everything
@@ -54,6 +55,45 @@ class TrainResult:
     gates: str = field(default="{}")
     """Mean test-set gate value per path, as JSON. Empty for a single-path configuration."""
     config: str = field(default="{}")
+
+
+class FreezeEncoders(Callback):
+    """Hold the stage-1 encoders fixed for the first few epochs of stage 2 (05-MODELS section 7).
+
+    Subclasses Lightning's `Callback`: the trainer calls hooks it expects every callback to
+    carry (`setup`, `teardown`, ...), so a duck-typed class with only the two hooks it uses fails
+    at fit time with AttributeError. The point is to let the randomly-initialised head and
+    trunk settle before the pretrained encoders are allowed to move: without it the first few
+    large gradients from an untrained head flow straight into the stage-1 weights and undo much
+    of what stage 1 learned.
+    """
+
+    def __init__(self, module: Any, *, epochs: int = 2) -> None:
+        self.epochs = epochs
+        self._encoders = [
+            encoder
+            for encoder in (
+                getattr(module, "gnn", None),
+                getattr(module, "sequence", None),
+                getattr(module, "image", None),
+            )
+            if encoder is not None
+        ]
+
+    def _set(self, frozen: bool) -> None:
+        for encoder in self._encoders:
+            for parameter in encoder.parameters():
+                parameter.requires_grad = not frozen
+
+    def on_train_start(self, trainer: Any, pl_module: Any) -> None:  # noqa: ARG002
+        if self.epochs > 0:
+            self._set(True)
+            logger.info("stage-2: encoders frozen for the first %d epoch(s)", self.epochs)
+
+    def on_train_epoch_start(self, trainer: Any, pl_module: Any) -> None:  # noqa: ARG002
+        if trainer.current_epoch == self.epochs:
+            self._set(False)
+            logger.info("stage-2: encoders unfrozen at epoch %d", self.epochs)
 
 
 def git_sha() -> str:
@@ -96,6 +136,9 @@ def train_one(
     tracking_uri: str | None = None,
     experiment: str = "admet",
     checkpoint_dir: Path | None = None,
+    stage1_dir: Path | None = None,
+    freeze_epochs: int = 2,
+    stage1_lr_scale: float = 0.1,
 ) -> TrainResult:
     """Train and evaluate one endpoint at one seed."""
     import lightning as L
@@ -143,9 +186,41 @@ def train_one(
         **model_cfg,
     )
 
+    # ---- stage-1 transfer -------------------------------------------------------------
+    regime = "scratch"
+    if stage1_dir is not None:
+        from admet.stage1.train import load_stage1_encoder
+
+        adopted = 0
+        for branch, filename in (("gnn", "gnn.ckpt"), ("lstm", "lstm.ckpt"), ("cnn", "cnn.ckpt")):
+            path = Path(stage1_dir) / filename
+            attribute = {"gnn": "gnn", "lstm": "sequence", "cnn": "image"}[branch]
+            if getattr(module, attribute, None) is None or not path.is_file():
+                continue
+            adopted += load_stage1_encoder(module, path, branch=branch)
+
+        if adopted == 0:
+            # Recording a scratch run as stage1 would invalidate the whole regime axis of the
+            # grid, so the run is refused rather than silently mislabelled.
+            raise ValueError(
+                f"stage1 was requested but no weights were adopted from {stage1_dir}. "
+                f"Expected gnn.ckpt / lstm.ckpt / cnn.ckpt matching the configured branches."
+            )
+        regime = "stage1"
+        # A pretrained encoder needs a gentler step than a random one, or the first epochs
+        # overwrite what stage 1 learned (05-MODELS section 7).
+        module.learning_rate *= stage1_lr_scale
+        logger.info(
+            "stage-2 on stage-1 weights: %d tensors adopted, lr scaled to %.2e",
+            adopted,
+            module.learning_rate,
+        )
+
     monitor = f"val/{metric}"
     mode = "min" if direction(metric) == "minimise" else "max"
     callbacks: list[Any] = []
+    if regime == "stage1" and freeze_epochs > 0:
+        callbacks.append(FreezeEncoders(module, epochs=freeze_epochs))
     if trainer_cfg.get("early_stopping", True):
         callbacks.append(
             EarlyStopping(
@@ -242,6 +317,7 @@ def train_one(
         # Averaged over the test set by the module. This is the project's interesting
         # output: which representation each ADMET property actually depends on.
         gates=json.dumps(module.test_gates),
+        regime=regime,
         config=repr(dict(sorted(model_cfg.items()))),
     )
 

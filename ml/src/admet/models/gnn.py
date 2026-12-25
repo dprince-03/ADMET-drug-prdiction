@@ -70,8 +70,17 @@ class GINEEncoder(nn.Module):
         # substructure-driven endpoints turn on.
         self.readout = nn.Linear(2 * hidden, out_dim)
 
-    def forward(self, batch: Any) -> torch.Tensor:
-        """`batch` is a PyG `Batch`. Returns `[B, out_dim]`."""
+    def node_states(self, batch: Any) -> torch.Tensor:
+        """Per-atom states after message passing, before pooling. `[n_atoms, hidden]`.
+
+        Exposed for the stage-1 masked-atom objective, which must predict a hidden atom's features
+        from its neighbourhood. Pooling to one graph vector first would discard exactly the
+        per-atom detail that objective asks for.
+        """
+        return self._propagate(batch)
+
+    def _propagate(self, batch: Any) -> torch.Tensor:
+        """The message-passing stack, shared by `forward` and `node_states`."""
         x = batch.x.float()
         edge_index = batch.edge_index
         edge_attr = batch.edge_attr.float()
@@ -101,6 +110,12 @@ class GINEEncoder(nn.Module):
             if index >= 1:
                 x = x + residual
 
+        states: torch.Tensor = x
+        return states
+
+    def forward(self, batch: Any) -> torch.Tensor:
+        """`batch` is a PyG `Batch`. Returns `[B, out_dim]`."""
+        x = self._propagate(batch)
         pooled = torch.cat(
             [global_mean_pool(x, batch.batch), global_max_pool(x, batch.batch)], dim=-1
         )

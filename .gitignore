@@ -12,6 +12,15 @@ data/logs/*
 # ─── Model artefacts ──────────────────────────────────────────────────────────
 # 14-MODEL-ARTIFACTS §2: weights never enter git, cards always do.
 ml/artifacts/runs/
+# Stage-1 and stage-2 checkpoints: regenerable, and hundreds of megabytes. The stage-1 CARDS are
+# committed, because they are the provenance record of what produced a checkpoint (R-2).
+ml/artifacts/checkpoints/
+ml/artifacts/stage1/*.ckpt
+ml/artifacts/stage1/*_vocab.json
+!ml/artifacts/stage1/*_card.json
+# The MLflow run store. Regenerable, and it grows without bound across sweeps.
+ml/mlruns.db
+ml/mlruns/
 ml/artifacts/releases/*/admet/
 ml/artifacts/releases/*/baseline/
 ml/artifacts/releases/*/feasibility/

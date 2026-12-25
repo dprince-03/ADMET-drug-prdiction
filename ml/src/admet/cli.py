@@ -33,11 +33,16 @@ data_app = typer.Typer(no_args_is_help=True, help="Phase 1: download, clean, fea
 train_app = typer.Typer(no_args_is_help=True, help="Phase 3+: train a model from a config.")
 eval_app = typer.Typer(no_args_is_help=True, help="Metrics, ablation grid, report tables.")
 feasibility_app = typer.Typer(no_args_is_help=True, help="Retrosynthesis: train, evaluate, score.")
+stage1_app = typer.Typer(
+    no_args_is_help=True,
+    help="Stage 1: self-supervised training of our own encoders on unlabelled molecules.",
+)
 
 app.add_typer(data_app, name="data")
 app.add_typer(train_app, name="train")
 app.add_typer(eval_app, name="eval")
 app.add_typer(feasibility_app, name="feasibility")
+app.add_typer(stage1_app, name="stage1")
 
 
 def _configure_logging() -> None:
@@ -272,6 +277,11 @@ def train_model(
     dataset: str = typer.Option("all", "--dataset", help="One endpoint name, or 'all'."),
     seeds: str = typer.Option("0,1,2,3,4", "--seeds", help="Comma-separated seeds."),
     model: str = typer.Option("gnn", "--model", help="Config name under configs/model/."),
+    stage1_dir: Path = typer.Option(
+        None,
+        "--stage1",
+        help="Load stage-1 encoder weights from this directory; records the run as regime=stage1.",
+    ),
     featurised_dir: Path = typer.Option(Path("../data/featurised")),
     processed_dir: Path = typer.Option(Path("../data/processed")),
     results: Path = typer.Option(Path("results/gnn.parquet")),
@@ -348,6 +358,7 @@ def train_model(
                 featurised_dir=featurised_dir,
                 processed_dir=processed_dir,
                 model_config=model_cfg,
+                stage1_dir=stage1_dir,
                 trainer_config=trainer_cfg,
                 tracking_uri=tracking_uri,
                 checkpoint_dir=checkpoint_dir / name / f"seed{seed}",
@@ -493,6 +504,75 @@ def feasibility_train() -> None:
 
 
 # ── export ────────────────────────────────────────────────────────────────────────
+@stage1_app.command("corpus")
+def stage1_corpus(
+    raw: Path = typer.Option(
+        Path("../data/zinc/raw/250k_rndm_zinc_drugs_clean_3.csv"),
+        "--raw",
+        help="The downloaded ZINC-250k CSV.",
+    ),
+    processed_dir: Path = typer.Option(
+        Path("../data/processed"), "--processed-dir", help="Cleaned TDC endpoints, for the check."
+    ),
+    out: Path = typer.Option(
+        Path("../data/zinc/corpus.parquet"), "--out", help="Where the corpus is written."
+    ),
+    limit: int = typer.Option(0, "--limit", help="Cap the molecule count. 0 means all."),
+) -> None:
+    """Build the stage-1 corpus: canonicalise, deduplicate, exclude TDC test molecules.
+
+    Structures only. The distributed file's logP, qed and SAS columns are dropped by name --
+    they are RDKit functions of the molecule and may never become a label (CLAUDE.md section 1).
+    """
+    _configure_logging()
+    from admet.data.zinc import build_corpus
+
+    frame = build_corpus(
+        raw_path=raw,
+        processed_dir=processed_dir,
+        out_path=out,
+        limit=limit or None,
+    )
+    typer.echo(f"{len(frame)} molecules written to {out}")
+
+
+@stage1_app.command("train")
+def stage1_train(
+    objective: str = typer.Option(..., "--objective", help="One of: gnn, lstm, cnn."),
+    corpus: Path = typer.Option(
+        Path("../data/zinc/corpus.parquet"), "--corpus", help="Stage-1 corpus."
+    ),
+    out_dir: Path = typer.Option(
+        Path("artifacts/stage1"), "--out", help="Where the checkpoint and card are written."
+    ),
+    epochs: int = typer.Option(10, "--epochs"),
+    batch_size: int = typer.Option(64, "--batch-size"),
+    limit: int = typer.Option(0, "--limit", help="Cap the corpus. 0 means all."),
+    num_workers: int = typer.Option(4, "--num-workers"),
+    image_size: int = typer.Option(224, "--image-size", help="Render size for the cnn objective."),
+    seed: int = typer.Option(0, "--seed"),
+) -> None:
+    """Train one stage-1 objective. Our code, our GPU, our checkpoint (ADR-0014)."""
+    _configure_logging()
+    from admet.stage1.train import train_stage1
+
+    card = train_stage1(
+        objective,
+        corpus=corpus,
+        out_dir=out_dir,
+        limit=limit or None,
+        epochs=epochs,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        image_size=image_size,
+        seed=seed,
+    )
+    typer.echo(
+        f"{card.objective}: best val loss {card.best_val_loss:.4f} over {card.epochs} epoch(s)"
+    )
+    typer.echo(f"checkpoint {card.checkpoint}")
+
+
 @app.command("export")
 def export(version: str = typer.Option(..., help="Semantic version, e.g. 1.2.0")) -> None:
     """Assemble a servable artefact directory and its model card. No card, no export."""
