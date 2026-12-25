@@ -136,3 +136,43 @@ rediscovered later.
   standard deviation best. Note: benchmarked on UCI tabular data, not molecules.
 - *Defining a novel k-nearest neighbours approach to assess the applicability domain of a QSAR
   model*, J. Cheminformatics 5:27 — dataset diversity changes which measure is informative.
+
+---
+
+## Implementation note, 2026-12-25 — measured, with a caveat the decision did not anticipate
+
+Implemented in `ml/src/admet/eval/applicability.py`. Thresholds are percentiles of each training
+fold's own nearest-neighbour similarity distribution: the 50th gives the `in` floor, the 10th the
+`out` ceiling.
+
+The decision's central claim holds. Measured on seed 0:
+
+| Endpoint | n_train | `in` ≥ | `out` < |
+|---|---:|---:|---:|
+| dili | 327 | 0.345 | 0.203 |
+| caco2_wang | 625 | 0.686 | 0.262 |
+| cyp3a4_veith | 8,574 | 0.543 | 0.350 |
+
+A fixed global threshold would have been wrong for all three. `caco2_wang` is a tight,
+congeneric-looking set where 0.686 is ordinary; `dili` is chemically diverse, and the same
+similarity there is unusually close.
+
+**But the diverse endpoints expose a weakness.** A C20 linear alkane — not a drug, not remotely
+like anything in a hepatotoxicity set — scores max Tanimoto 0.348 against DILI's training fold,
+which clears DILI's `in` floor of 0.345. DILI's own members are so dissimilar from one another
+that a median-nearest-neighbour floor admits nearly anything.
+
+So for small, diverse endpoints the `in` band means "no further from the training set than its
+members are from each other", which is a much weaker statement than "inside the applicability
+domain", and on DILI it is close to vacuous. Two consequences, neither of them resolved here:
+
+- The **similarity number must be shown**, not just the band. ADR-0010 already required this; it
+  matters more than the decision realised, because on these endpoints the number carries nearly
+  all the information and the band carries little.
+- A **floor** on the `in` threshold, or a second criterion that is not similarity-based, is
+  probably needed. Not added yet: picking a floor without evidence would replace a measured bad
+  threshold with an invented one. It is recorded as open.
+
+Verified by `ml/tests/test_applicability.py`, including that a congeneric set calibrates tighter
+than a diverse one, and that self-similarity is excluded — leaving it in would set every
+endpoint's threshold to 1.0.
