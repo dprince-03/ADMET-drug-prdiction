@@ -28,9 +28,9 @@ head_dropout: 0.1
 
 # ── Optimisation ─────────────────────────────────────────────────────────────────
 learning_rate: 1.0e-3
-weight_decay: 0.0
+weight_decay: 1.0e-5
 
 # ReduceLROnPlateau patience, in epochs. Deliberately shorter than the early-stopping patience in
 # trainer/default.yaml: the schedule should get a chance to rescue a plateau before the run is
 # abandoned. If early stopping fired first the scheduler would never act at all.
-scheduler_patience: 5
+scheduler_patience: 10

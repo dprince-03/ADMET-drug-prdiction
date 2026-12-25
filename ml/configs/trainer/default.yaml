@@ -2,16 +2,16 @@
 # (CLAUDE.md §5); the metric name they watch is built from the endpoint's own config, so an
 # endpoint scored by AUPRC is not selected on MAE.
 
-max_epochs: 100
+max_epochs: 300
 accelerator: auto
 devices: 1
-precision: 32
+precision: bf16-mixed
 
 # ── Early stopping ───────────────────────────────────────────────────────────────
-# Patience is in epochs and is longer than the scheduler's, so a plateau gets a reduced learning
-# rate before the run is given up on.
+# Patience is in epochs and is longer than the scheduler's (10), so a plateau gets a reduced
+# learning rate before the run is given up on. Values from 05-MODELS section 7.
 early_stopping: true
-patience: 20
+patience: 30
 min_delta: 0.0
 
 # ── Checkpointing ────────────────────────────────────────────────────────────────
@@ -33,7 +33,7 @@ batch_size: 64
 
 # Gradient clipping. Molecular graphs vary enormously in size and an occasional large batch of
 # large molecules produces a spike that undoes several epochs of progress.
-gradient_clip_val: 5.0
+gradient_clip_val: 1.0
 
 # A quick shape-and-wiring check before a real run: two batches through train, val and test.
 # `admet train model --smoke` sets this.

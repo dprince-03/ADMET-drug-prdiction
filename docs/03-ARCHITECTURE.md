@@ -142,7 +142,7 @@ Three processes, two languages, two deployment targets.
       |   +-- worker        batch jobs
       |  HTTP, internal network only
       v
-   ml/server/            Python + FastAPI, stateless, one endpoint
+   ml/serve/            Python + FastAPI, stateless, one endpoint
       |
       v
    ml/artifacts/releases/<version>/   fetched at startup

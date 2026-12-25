@@ -26,7 +26,7 @@ against the backend's real origin, which exercises the same cross-origin path as
 - **No TypeScript** (CR-8). No `tsconfig.json`, no `.ts`/`.tsx`, no generated clients. `jsconfig.json`
   carries the `@/*` path alias; an ESLint rule rejects a `.ts` import.
 - **Everything goes through `src/lib/api.js`** — one place for the base URL, one place that asserts
-  response shapes. No component calls `fetch`. Nothing here ever calls `ml/server` directly; the
+  response shapes. No component calls `fetch`. Nothing here ever calls `ml/serve` directly; the
   backend owns auth, caching, persistence and rate limiting.
 - **No `rewrites`.** Proxying `/api/*` through Next hides CORS problems in development that then
   appear in production (10-SERVING §8).

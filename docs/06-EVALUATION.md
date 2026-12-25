@@ -48,34 +48,65 @@ Run through this before trusting any result. In likelihood order:
 Trap 3 is the most common way a model in this field reports a number it cannot reproduce. Trap 1 is
 the most common silent one.
 
-## 4. The ablation grid — this is the result
+## 4. Per-endpoint targets
 
-Five configurations × 22 endpoints × 5 seeds = 550 runs.
+No single accuracy figure exists: nine endpoints are regression, and the thirteen classification
+endpoints split across AUROC and AUPRC. Targets are per endpoint, measured against published best.
+The full table, its reasoning, and the live-leaderboard reconciliation live in
+[21-STRATEGY](21-STRATEGY.md) §6 and are not duplicated here.
+
+Two readings matter. Clearing 0.9 is reasonable on HIA, Pgp and BBB. It is unreachable on
+Bioavailability_Ma and CYP3A4_Substrate, for everyone, because of the data. **A result above roughly
+0.80 on Bioavailability_Ma is treated as a leak** until the overlap and scaler checks have been
+rerun — and the same standard is applied to other people's published numbers, which is why
+21-STRATEGY §6a keeps the honest ceiling beside the live leaderboard figure rather than choosing one.
+
+## 4a. The ablation grid — this is the result
+
+**Six configurations × two training regimes × 22 endpoints × 5 seeds = 1,320 runs.**
 
 | Configuration | What it isolates |
 |---|---|
 | `xgboost` | The control |
-| `gnn` | Whether the graph view alone beats the control |
+| `dnn` | An MLP on the same fingerprint + descriptors — isolates whether *graph structure* earns its place |
+| `gnn` | Whether the graph view alone beats both controls |
 | `gnn+lstm` | What the sequence view adds |
-| `gnn+cnn` | What the fingerprint view adds |
+| `gnn+cnn` | What the image and descriptor views add |
 | `gnn+lstm+cnn` (gated) | Whether full fusion beats its best component |
 
-Output: `results/ablation.parquet`, with columns
-`dataset, config, seed, metric_name, value, n_train, n_test, runtime_s`.
+Crossed with:
+
+| Regime | Meaning |
+|---|---|
+| `scratch` | Stage-2 only, random initialisation |
+| `stage1` | Stage-1 on ZINC-250k, then stage-2 |
+
+**The `dnn` configuration is worth its hour.** XGBoost tells you whether deep learning helps at all;
+an MLP on identical features tells you whether the *graph structure* helps. If the GNN cannot beat an
+MLP fed the same fingerprint, message passing contributed nothing — and that is better learned in
+phase 3 than in the write-up.
+
+The `stage1` axis is the project's research question ([21-STRATEGY](21-STRATEGY.md) §2) and is
+reported in both directions.
+
+Output: `ml/results/ablation.parquet`, with columns
+`dataset, config, regime, seed, metric_name, value, n_train, n_test, runtime_s`.
 
 The headline table in the write-up is this grid, collapsed to mean ± std, with the winner per row
 marked. A model that loses to XGBoost on an endpoint is shown as losing on that endpoint.
 
 ## 5. Gate analysis — the interesting result
 
-For each endpoint, average the three gate values over the test set and write to
-`results/gates.parquet` with columns `dataset, gate_gnn, gate_lstm, gate_cnn`.
+For each endpoint, average the **four** gate values over the test set and write to
+`results/gates.parquet` with columns `dataset, gate_gnn, gate_lstm, gate_cnn, gate_descriptors`.
 
 This answers a question no accuracy number can: *which representation does each ADMET property
 depend on?* Expect patterns worth discussing — for instance, substructure-driven endpoints leaning
 on the graph branch, and bulk-property endpoints leaning on descriptors.
 
-Present as a heatmap: 22 rows, 3 columns.
+Present as a heatmap: 22 rows, 4 columns. The descriptor path is gated separately from the image
+CNN ([05-MODELS](05-MODELS.md) §5) precisely so this heatmap can distinguish *bulk physicochemical
+property* from *image view* — collapsing them would make its most informative column unreadable.
 
 ## 6. Comparison against published results
 

@@ -1,6 +1,6 @@
 """The import boundary, as a test rather than a promise.
 
-``ml/server/`` must not pull in training machinery. This fails if someone adds a convenient
+``ml/serve/`` must not pull in training machinery. This fails if someone adds a convenient
 import of Lightning's trainer, Optuna or ``admet.data`` -- convenient being exactly how a lean
 inference container stops being lean.
 """

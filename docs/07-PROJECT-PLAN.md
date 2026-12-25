@@ -82,24 +82,36 @@ work.
 
 ---
 
-## Phase 5 — Fusion
+## Phase 5 — Fusion and stage-1 training
+
+The phase that carries the project's research question.
 
 **Deliverables**
 
-- Gated fusion, encoders frozen, then end to end at 0.1× learning rate
-- Full ablation grid: 5 configurations × 22 endpoints × 5 seeds
+- Gated fusion over **four** paths: GNN, LSTM, image CNN, descriptor MLP
+- ZINC-250k corpus prepared: graphs, SMILES, rendered images; checked against TDC test splits
+- Three stage-1 objectives implemented and trained — masked atoms, next-token, contrastive images
+- Stage-1 checkpoints in `ml/artifacts/stage1/`, each with a card
+- SMILES augmentation in stage-2 training, test-time augmentation at inference
+- Full ablation grid: **6 configurations × 2 regimes × 22 endpoints × 5 seeds = 1,320 runs**
 - Gate values extracted per endpoint
-- `results/ablation.parquet`, `results/gates.parquet`
+- `ml/results/ablation.parquet`, `ml/results/gates.parquet`
 - Error analysis on the three worst endpoints
 
 **Gate**
 
-- The grid is complete
+- The grid is complete **in both regimes**
+- Stage-1 versus from-scratch is reported per endpoint, whichever way it falls
 - The gate heatmap is produced
-- Losses are reported as losses
+- Losses are reported as losses, and endpoints at their data ceiling are named as such
 
-**Optional extensions, in priority order:** AttentiveFP or Chemprop-style message passing;
-multi-task joint training across the 22 heads; self-supervised pretraining on ChEMBL or ZINC-250k.
+**Cost:** two to three weeks part-time on top of the original phase 5. Most individual runs are
+minutes; the grid is an overnight job, not new hardware.
+
+**Escalation, only if stage-1 demonstrably helps:** ChEMBL's 2.4M instead of ZINC's 250k. A week of
+nights rather than one.
+
+See [21-STRATEGY](21-STRATEGY.md) and [ADR-0014](adr/0014-no-third-party-weights.md).
 
 ---
 
@@ -107,7 +119,7 @@ multi-task joint training across the 22 heads; self-supervised pretraining on Ch
 
 **Deliverables**
 
-- `ml/server/`: FastAPI inference service loading a pinned release
+- `ml/serve/`: FastAPI inference service loading a pinned release
 - `admet export` producing `ml/artifacts/releases/<version>/` with a committed model card
 - `backend/`: Node 22 + Express, plain JavaScript — routes, `ajv` validation against
   `openapi.yaml`, Postgres with plain SQL, Redis cache, batch worker

@@ -11,6 +11,7 @@ produced afterwards will be wrong in the same way (07-PROJECT-PLAN).
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -28,9 +29,26 @@ logger = logging.getLogger(__name__)
 
 #: Fixed across every endpoint so the control is one model class, not twenty-two. Only the search
 #: space below varies per run, and only against validation.
+#: Cores left free for the rest of the machine. `n_jobs: -1` takes all of them, which on a
+#: developer workstation means the sweep competes with the editor, containers and VMs: measured at
+#: 1440% CPU of 16 cores, driving load average to 21.5 while a k8s cluster and a QEMU VM were also
+#: running. A sweep is a background job and should behave like one.
+#:
+#: Overridable with ADMET_XGB_THREADS for a dedicated machine, where leaving cores idle is waste.
+RESERVED_CORES = 4
+
+
+def _default_threads() -> int:
+    """Cores for XGBoost: all but `RESERVED_CORES`, at least 1."""
+    override = os.environ.get("ADMET_XGB_THREADS")
+    if override:
+        return max(1, int(override))
+    return max(1, (os.cpu_count() or 2) - RESERVED_CORES)
+
+
 BASE_PARAMS: dict[str, Any] = {
     "tree_method": "hist",
-    "n_jobs": -1,
+    "n_jobs": _default_threads(),
     "verbosity": 0,
 }
 

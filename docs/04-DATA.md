@@ -115,16 +115,27 @@ is why a gradient-boosted tree is a serious competitor.
 Row format: reaction SMILES, `reactants>>product`, with an atom-mapped variant available. Use the
 canonical unmapped form for the sequence model.
 
-## 5. Optional pretraining corpus
+## 5. Stage-1 corpus (required)
 
-For self-supervised pretraining of the GNN or LSTM, if phase 5 extends that far:
+Unlabelled molecules for self-supervised **stage-1** training of our own networks
+([21-STRATEGY](21-STRATEGY.md)). No labels, so no leakage risk and no licence complications — but
+check for overlap with the TDC test splits by InChIKey anyway, and exclude matches.
 
-| Source | Size | Note |
+| Source | Size | Role |
 |---|---|---|
-| ChEMBL | ~2.4M compounds | Bioactivity database; use the SMILES only |
-| ZINC-250k | 250,000 compounds | Standard pretraining subset, drug-like, purchasable |
+| **ZINC-250k** | 250,000 | Primary stage-1 corpus. Drug-like, purchasable, standard choice. |
+| ChEMBL | ~2.4M | Escalation, **only** after ZINC-250k has shown stage-1 helps |
 
-Optional. Not required by any success criterion.
+Stored at `data/zinc/`, gitignored. Used three ways: as graphs for the GNN, as SMILES for the LSTM,
+and as RDKit-rendered images for the CNN.
+
+**No labels are taken from these sources.** They supply structures only. Adding labelled data from
+PubChem BioAssay would mix assay protocols, break comparability with the leaderboard, and risk
+contaminating the TDC test splits — see §9.
+
+Promoted from optional to required by [ADR-0014](adr/0014-no-third-party-weights.md): with no
+third-party weights available, stage-1 is the only route to a network that knows any chemistry
+before it sees 475 labelled molecules.
 
 ## 6. Cleaning pipeline
 
@@ -250,6 +261,10 @@ SELECT dataset, count(*), avg(Y) FROM 'data/processed/*.parquet' GROUP BY 1;
 ## 9. Rules
 
 - **No label may be a computed function of the molecule.** See [CLAUDE.md](../CLAUDE.md) §1.
+- **No labels from outside TDC.** Unlabelled structures only, and checked against the test splits by
+  InChIKey before use (§5).
+- **No third-party model weights.** Structures and reactions cross the network; weights never do.
+  See [CLAUDE.md](../CLAUDE.md) §1a and [ADR-0014](adr/0014-no-third-party-weights.md).
 - Raw downloads are immutable; every transformation writes new files.
 - No dataset is committed to the repository.
 - Featurisation happens once, to disk. Never inside a dataloader.

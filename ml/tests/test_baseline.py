@@ -217,3 +217,18 @@ def test_caller_params_override_model_defaults(task: str) -> None:
     model = baseline._make_model(task, {"eval_metric": "auc", "n_estimators": 7})
     assert model.get_params()["eval_metric"] == "auc"
     assert model.get_params()["n_estimators"] == 7
+
+
+def test_xgboost_leaves_cores_free() -> None:
+    """A sweep is a background job and must not take the whole machine.
+
+    `n_jobs: -1` measured at 1440% CPU of 16 cores, driving load average to 21.5 while the user's
+    own containers and VM were running.
+    """
+    import os
+
+    assert baseline.BASE_PARAMS["n_jobs"] != -1, "n_jobs=-1 takes every core"
+    assert baseline.BASE_PARAMS["n_jobs"] >= 1
+    cores = os.cpu_count() or 2
+    if cores > baseline.RESERVED_CORES:
+        assert baseline.BASE_PARAMS["n_jobs"] <= cores - baseline.RESERVED_CORES

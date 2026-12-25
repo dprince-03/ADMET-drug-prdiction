@@ -36,6 +36,21 @@ metrics (the original reported MAE 0.2134) that mean nothing.
 - If you find yourself generating labels because a dataset does not have them, stop and raise it.
   That is the exact failure this rule prevents.
 
+## 1a. No third-party model weights
+
+Nothing downloaded that someone else trained — not MiniMol, MolE, Uni-Mol, ChemBERTa, ImageMol,
+VGG16 or any ImageNet backbone. Architectures may be reimplemented; **weights may not be fetched.**
+
+Training happens in two stages, both here:
+
+- **stage-1** — self-supervised, on unlabelled ZINC molecules. Our code, our GPU, our checkpoint.
+- **stage-2** — supervised, on the 22 labelled TDC datasets.
+
+Use those two terms in code, configs and prose. Never write "pretrained model" unqualified — the
+phrase means both "a training stage we ran" and "someone else's weights", and the ambiguity has
+already caused confusion. See [ADR-0014](docs/adr/0014-no-third-party-weights.md) and
+[21-STRATEGY](docs/21-STRATEGY.md).
+
 ## 2. Do not deviate from the TDC benchmark protocol
 
 Use `tdc.benchmark_group.admet_group` splits exactly as supplied. Five seeds per benchmark. Report
@@ -89,7 +104,7 @@ Python lives only in `ml/`. Everything outside it is JavaScript — no TypeScrip
 | Lint / format | `ruff` | black + flake8 + isort |
 | Types | `mypy` on `src/admet/` | — |
 | Tests | `pytest` | unittest |
-| Inference service | FastAPI in `ml/server/` | TorchServe, BentoML |
+| Inference service | FastAPI in `ml/serve/` | TorchServe, BentoML |
 
 ### backend/ and frontend/ (JavaScript)
 
@@ -106,7 +121,7 @@ Python lives only in `ml/`. Everything outside it is JavaScript — no TypeScrip
 | Chemistry in JS | RDKit.js, browser-side drawing only | Computing authoritative values in JS |
 | Tests | `node:test` or Vitest | — |
 
-The backend never loads a model and never installs Python. It calls `ml/server` over HTTP. See
+The backend never loads a model and never installs Python. It calls `ml/serve` over HTTP. See
 [ADR-0009](docs/adr/0009-node-backend-python-inference.md).
 
 ## Code conventions

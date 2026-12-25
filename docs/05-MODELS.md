@@ -83,24 +83,50 @@ SMILES_PATTERN = (
 
 ---
 
-## 4. CNN branch — the fingerprint encoder
+## 4. CNN branch — the image encoder
 
 | Property | Value |
 |---|---|
-| Input A | ECFP4 2048 bits, reshaped to `[1, 32, 64]` |
-| Input B | ~200 RDKit descriptors, standardised |
-| Conv blocks | 3 × (Conv2d 3×3 → BatchNorm → ReLU → MaxPool 2×2) |
-| Channels | 32 → 64 → 128 |
+| Input A | RDKit-rendered 2D depiction, 224×224 greyscale |
+| Input B | ~200 RDKit descriptors, standardised — **its own path into fusion** |
+| Conv blocks | 4 × (Conv2d 3×3 → BatchNorm → ReLU → MaxPool 2×2) |
+| Channels | 32 → 64 → 128 → 128 |
 | Readout A | Global average pool → 128 |
 | Readout B | Descriptor MLP: 200 → 128 → 64 |
-| Fusion | concat(128, 64) → Linear → 128 |
-| Output | `[B, 128]` |
+| Output | image 128, descriptors 64 |
 
-**VGG16 is explicitly not used.** The previous implementation ran VGG16 pretrained on ImageNet over
-224×224 rendered molecule images. ImageNet features encode photographic edges and textures; a line
-drawing of a molecule shares essentially nothing with them, so 138M frozen parameters contribute
-noise. A 3-block CNN trained from scratch on fingerprints has roughly 200k parameters, trains in
-seconds, and sees actual chemistry. See [ADR-0004](adr/0004-drop-vgg16.md).
+```python
+from rdkit.Chem import Draw
+img = Draw.MolToImage(mol, size=(224, 224))
+```
+
+**Stage-1 objective:** contrastive. Two augmented renderings of the same molecule — rotated, jittered
+bond lengths, different drawing conventions — should embed close together; renderings of different
+molecules should not. Two nights including rendering.
+
+**Why not the fingerprint grid.** An earlier version of this plan convolved over an ECFP4 fingerprint
+reshaped to 32×64. A convolution assumes neighbouring values are related, and adjacent bits in a
+folded fingerprint are unrelated hashes — there is no locality to exploit, so the conv layers did
+nothing an MLP would not do better. A rendered depiction has real spatial structure. See
+[ADR-0014](adr/0014-no-third-party-weights.md).
+
+**VGG16 and ImageMol are both excluded.** VGG16 carries ImageNet features that encode photographic
+texture, which transfers nothing to a line drawing. ImageMol is the right architecture but ships
+third-party weights, which this project does not use. The architecture is rebuilt and stage-1 trained
+here. See [ADR-0004](adr/0004-drop-vgg16.md) and [CLAUDE.md](../CLAUDE.md) §1a.
+
+**The descriptor MLP keeps its own path into fusion**, independent of the image CNN. It was carrying
+most of this branch's real contribution — logP, TPSA and rotatable bonds are global properties the
+GNN does not have easily, and they are why the XGBoost baseline is hard to beat. Losing them to an
+image encoder would trade the most complementary signal for the most redundant.
+
+**Honest expectation:** a rendered image is a picture of the graph the GNN already reads directly.
+Expect this branch to be the most redundant of the three. It stays because the three-view comparison
+is the thesis, not because it is expected to win.
+
+> **Note on the fingerprint artefact.** `fingerprints.npy`, written in phase 1 as `[N, 1, 32, 64]`,
+> is not deleted. Flattened, it is the XGBoost baseline's feature matrix and remains correct for it.
+> What changed is that the CNN branch no longer reads it.
 
 ---
 
@@ -108,10 +134,15 @@ seconds, and sees actual chemistry. See [ADR-0004](adr/0004-drop-vgg16.md).
 
 | Property | Value |
 |---|---|
-| Concatenation | 256 + 256 + 128 = 640 |
-| Gate | Linear(640 → 3) → sigmoid; each branch scaled by its weight |
-| Trunk | Linear(640 → 512) → GELU → Dropout(0.2) → Linear(512 → 256) → GELU |
+| Concatenation | 256 (GNN) + 256 (LSTM) + 128 (image) + 64 (descriptors) = **704** |
+| Gate | Linear(704 → **4**) → sigmoid; each path scaled by its weight |
+| Trunk | Linear(704 → 512) → GELU → Dropout(0.2) → Linear(512 → 256) → GELU |
 | Output | `[B, 256]` |
+
+**Four paths, not three.** The descriptor MLP is gated independently of the image CNN, so the gate
+analysis can show an endpoint leaning on bulk physicochemical properties *without* that being
+confounded with the image view. Collapsing them would make the most informative column of the
+heatmap unreadable.
 
 Gate values are stored per batch at evaluation time and averaged per endpoint into
 `results/gates.parquet`.
@@ -158,6 +189,12 @@ endpoints.
 | Gradient clipping | 1.0 |
 | Precision | bf16 mixed where supported |
 | Seeds | 0, 1, 2, 3, 4 |
+| Stage-2 LR on stage-1 weights | 0.1× the from-scratch rate, encoders frozen for 2 epochs first |
+| Seed ensembling | Average predictions across the 5 seeds for the released model |
+
+**Seed ensembling is for the released model only.** The leaderboard comparison reports mean ± std
+*across* seeds, per TDC's protocol ([06-EVALUATION](06-EVALUATION.md) §1); an ensembled number is not
+comparable with it. Both are reported, labelled, and never mixed in one table.
 
 ---
 

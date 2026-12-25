@@ -3,7 +3,7 @@
  *
  * 08-REPO-STRUCTURE §"Module boundaries": `frontend/` reaches the backend only through this file —
  * one place to change the base URL, one place to assert response shapes. No component calls
- * `fetch` directly, and nothing here ever calls `ml/server` (the backend owns auth, caching,
+ * `fetch` directly, and nothing here ever calls `ml/serve` (the backend owns auth, caching,
  * persistence and rate limiting).
  *
  * Why the assertions below exist at all: there is no TypeScript (CR-8), so nothing checks that the

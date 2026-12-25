@@ -196,6 +196,12 @@ def baseline(
     trials: int = typer.Option(
         0, "--trials", help="Optuna trials per (endpoint, seed), against validation only. 0 = none."
     ),
+    resume: bool = typer.Option(
+        False,
+        "--resume",
+        help="Skip (endpoint, seed) pairs already in the results file. Off by default, because "
+        "after a code change the existing rows describe different code.",
+    ),
     featurised_dir: Path = typer.Option(Path("../data/featurised")),
     processed_dir: Path = typer.Option(Path("../data/processed")),
     results: Path = typer.Option(
@@ -217,6 +223,16 @@ def baseline(
         path.stem: yaml.safe_load(path.read_text()) for path in (configs / "data").glob("*.yaml")
     }
 
+    already_done: set[tuple[str, int]] = set()
+    if resume and results.exists():
+        import pandas as pd
+
+        existing = pd.read_parquet(results)
+        already_done = {
+            (str(row["dataset"]), int(row["seed"])) for row in existing.to_dict("records")
+        }
+        typer.echo(f"resuming: {len(already_done)} (endpoint, seed) pair(s) already recorded")
+
     for name in names:
         # Written once per endpoint rather than once at the end. A tuned sweep over 22 endpoints is
         # hours of compute, and `write_results` merges into any existing file (deduplicating on
@@ -224,6 +240,9 @@ def baseline(
         # of the whole run, and the sweep can be resumed by rerunning it.
         rows = []
         for seed in seed_list:
+            if (name, seed) in already_done:
+                typer.echo(f"{name:34s} s{seed}  skipped (already recorded)")
+                continue
             entry = meta[name]
             result = train_baseline(
                 name,
@@ -239,7 +258,8 @@ def baseline(
                 f"{name:34s} s{seed}  {entry['metric']:>9s}  "
                 f"val {result.val_score:8.4f}   test {result.test_score:8.4f}"
             )
-        write_results(rows, results)
+        if rows:
+            write_results(rows, results)
 
     typer.echo("")
     typer.echo(summarise(results).to_string(index=False))
@@ -259,6 +279,12 @@ def train_model(
         0, "--max-epochs", help="Override the trainer config. 0 keeps it."
     ),
     track: bool = typer.Option(True, "--track/--no-track", help="Log to MLflow."),
+    resume: bool = typer.Option(
+        False,
+        "--resume",
+        help="Skip (endpoint, seed) pairs already recorded. Off by default: after a config change "
+        "the existing rows describe a different experiment.",
+    ),
     smoke: bool = typer.Option(
         False, "--smoke", help="Two batches through train/val/test. Shapes and wiring only."
     ),
@@ -289,9 +315,22 @@ def train_model(
         path.stem: yaml.safe_load(path.read_text()) for path in (configs / "data").glob("*.yaml")
     }
 
+    already_done: set[tuple[str, int]] = set()
+    if resume and results.exists():
+        import pandas as pd
+
+        existing = pd.read_parquet(results)
+        already_done = {
+            (str(row["dataset"]), int(row["seed"])) for row in existing.to_dict("records")
+        }
+        typer.echo(f"resuming: {len(already_done)} (endpoint, seed) pair(s) already recorded")
+
     for name in names:
         rows = []
         for seed in seed_list:
+            if (name, seed) in already_done:
+                typer.echo(f"{name:34s} s{seed}  skipped (already recorded)")
+                continue
             entry = meta[name]
             result = train_one(
                 name,
@@ -311,7 +350,7 @@ def train_model(
                 f"val {result.val_score:8.4f}   test {result.test_score:8.4f}   "
                 f"({result.epochs_run} epochs)"
             )
-        if not smoke:
+        if not smoke and rows:
             # Written per endpoint, so a crash late in a long sweep costs one endpoint.
             write_results(rows, results)
 

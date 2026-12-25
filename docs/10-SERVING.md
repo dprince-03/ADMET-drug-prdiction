@@ -20,7 +20,7 @@ deployment targets. The reasoning is [ADR-0009](adr/0009-node-backend-python-inf
       │   └── worker       batch jobs, same codebase
       │  HTTP, internal network only
       ▼
-   ml/server/              Python + FastAPI. SMILES in, full profile out. Stateless.
+   ml/serve/              Python + FastAPI. SMILES in, full profile out. Stateless.
       │
       ▼
    ml/artifacts/releases/<version>/    fetched at startup from object storage
