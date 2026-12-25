@@ -65,21 +65,34 @@ def score_beam(
     """
     catalogue = building_blocks or frozenset()
 
+    # 13-FEASIBILITY section 6 scans the WHOLE beam for a fully purchasable candidate before
+    # settling for a merely plausible one. Judging only the top-scoring valid candidate -- which
+    # an earlier version of this function did -- would report one_step_short whenever the best
+    # candidate needs further synthesis and the third-best is sitting in a catalogue.
+    best_plausible: list[str] | None = None
+
     for candidate in sorted(candidates, key=lambda item: item.score, reverse=True):
         if candidate.score < min_confidence:
             break
         parts = [part for part in candidate.reactants.split(".") if part]
         if not parts or not all(_valid(part) for part in parts):
+            # Decoders emit unparseable strings at a measurable rate, and handing one to a
+            # chemist as a proposed reactant would discredit every other output.
             continue
 
         canonical = [str(Chem.MolToSmiles(Chem.MolFromSmiles(part))) for part in parts]
-        verdict = (
-            "feasible"
-            if catalogue and all(part in catalogue for part in canonical)
-            else "one_step_short"
-        )
+        if catalogue and all(part in catalogue for part in canonical):
+            return FeasibilityVerdict(
+                verdict="feasible", reactants=canonical, caveat=CAVEATS["feasible"]
+            )
+        if best_plausible is None:
+            best_plausible = canonical
+
+    if best_plausible is not None:
         return FeasibilityVerdict(
-            verdict=verdict, reactants=canonical, caveat=CAVEATS[verdict]
+            verdict="one_step_short",
+            reactants=best_plausible,
+            caveat=CAVEATS["one_step_short"],
         )
 
     return FeasibilityVerdict(verdict="unknown", reactants=[], caveat=CAVEATS["unknown"])

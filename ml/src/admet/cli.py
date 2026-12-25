@@ -530,10 +530,73 @@ def eval_report(
 
 
 # ── feasibility ───────────────────────────────────────────────────────────────────
+@feasibility_app.command("data")
+def feasibility_data(
+    raw: Path = typer.Option(Path("../data/uspto/raw"), "--raw", help="Directory with the CSV."),
+    out: Path = typer.Option(Path("../data/uspto/reactions.parquet"), "--out"),
+    drop_log: Path = typer.Option(Path("../data/logs/uspto_drops.csv"), "--drop-log"),
+) -> None:
+    """Parse USPTO-50k into (product, reactants) pairs (13-FEASIBILITY section 3).
+
+    Atom mapping is stripped, >2-reactant and overlong reactions dropped, duplicates removed,
+    and the split is keyed on the product so two routes to one molecule cannot straddle it.
+    """
+    _configure_logging()
+    from admet.feasibility.data import load_uspto, write_processed
+
+    write_processed(load_uspto(raw, drop_log=drop_log), out)
+
+
 @feasibility_app.command("train")
-def feasibility_train() -> None:
+def feasibility_train(
+    reactions: Path = typer.Option(Path("../data/uspto/reactions.parquet"), "--reactions"),
+    out_dir: Path = typer.Option(Path("artifacts/feasibility"), "--out-dir"),
+    seed: int = typer.Option(0, "--seed"),
+    max_epochs: int = typer.Option(100, "--max-epochs"),
+    batch_size: int = typer.Option(64, "--batch-size"),
+    hidden_size: int = typer.Option(512, "--hidden-size"),
+    limit_train_batches: float = typer.Option(
+        0.0, "--limit-train-batches", help="Fraction, for a smoke run. 0 means all."
+    ),
+) -> None:
     """Train the retrosynthesis seq2seq on USPTO-50k. A real task, not SAscore regression."""
-    raise NotImplementedError
+    _configure_logging()
+    from admet.feasibility.train import train_retrosynthesis
+
+    card = train_retrosynthesis(
+        reactions,
+        out_dir,
+        seed=seed,
+        max_epochs=max_epochs,
+        batch_size=batch_size,
+        hidden_size=hidden_size,
+        limit_train_batches=limit_train_batches or None,
+    )
+    typer.echo(f"{card.parameters / 1e6:.1f}M parameters, {card.epochs_run} epochs")
+    typer.echo(f"card written under {out_dir}")
+
+
+@feasibility_app.command("evaluate")
+def feasibility_evaluate(
+    checkpoint: Path = typer.Option(..., "--checkpoint", help="A trained retro checkpoint."),
+    vocab_path: Path = typer.Option(..., "--vocab", help="vocab.json written beside it."),
+    reactions: Path = typer.Option(Path("../data/uspto/reactions.parquet"), "--reactions"),
+    split: str = typer.Option("test", "--split"),
+    width: int = typer.Option(10, "--width"),
+    limit: int = typer.Option(500, "--limit", help="Products to decode. 0 means all."),
+) -> None:
+    """Beam-decode and report top-k accuracy with the invalid-SMILES rate beside it."""
+    _configure_logging()
+    from admet.feasibility.lit_module import RetrosynthesisModule
+    from admet.feasibility.train import evaluate_retrosynthesis
+    from admet.feasibility.vocab import ReactionVocab
+
+    vocabulary = ReactionVocab.load(vocab_path)
+    module = RetrosynthesisModule.load_from_checkpoint(checkpoint, vocab=vocabulary)
+    metrics = evaluate_retrosynthesis(
+        module, reactions, split=split, width=width, limit=limit or None
+    )
+    typer.echo(str(metrics))
 
 
 # ── export ────────────────────────────────────────────────────────────────────────
