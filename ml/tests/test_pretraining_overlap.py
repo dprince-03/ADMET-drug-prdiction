@@ -9,6 +9,7 @@ import pandas as pd
 from admet.eval.pretraining_overlap import (
     OverlapReport,
     inchikeys,
+    molecule_level_overlap,
     overlap_for_dataset,
     skeleton_keys,
     write_report,
@@ -82,3 +83,49 @@ def test_report_is_written_as_a_committable_csv(tmp_path: Path) -> None:
     frame = pd.read_csv(path)
     assert frame.n_overlapping.iloc[0] == 40
     assert abs(float(frame.fraction.iloc[0]) - 40 / 182) < 1e-9
+
+
+def test_molecule_level_counting_never_goes_negative() -> None:
+    """Two stereoisomers in the test split share one connectivity block.
+
+    Counting over key sets, `n_connectivity - n_exact` is then negative -- the skeleton set is
+    smaller than the full-key set, so the two cannot be subtracted. Counted per molecule, the
+    residual is a count of molecules and cannot be negative.
+    """
+    l_alanine = "C[C@@H](N)C(=O)O"
+    d_alanine = "C[C@H](N)C(=O)O"
+    report = molecule_level_overlap(
+        dataset="toy",
+        test_smiles=[l_alanine, d_alanine],
+        corpus_keys=inchikeys([l_alanine, d_alanine]),
+        corpus_name="toy_corpus",
+    )
+    assert report.n_test == 2
+    assert report.n_exact == 2
+    assert report.n_connectivity == 2
+    assert report.n_connectivity_not_exact == 0
+
+
+def test_a_stereoisomer_in_the_corpus_is_counted_as_residual() -> None:
+    """The number an exact-key filter leaves behind: same scaffold, other stereochemistry."""
+    report = molecule_level_overlap(
+        dataset="toy",
+        test_smiles=["C[C@@H](N)C(=O)O"],
+        corpus_keys=inchikeys(["C[C@H](N)C(=O)O"]),  # the other enantiomer only
+        corpus_name="toy_corpus",
+    )
+    assert report.n_exact == 0
+    assert report.n_connectivity == 1
+    assert report.n_connectivity_not_exact == 1
+
+
+def test_unparseable_test_molecules_are_counted_not_silently_dropped() -> None:
+    report = molecule_level_overlap(
+        dataset="toy",
+        test_smiles=["CCO", "not-a-molecule"],
+        corpus_keys=inchikeys(["CCO"]),
+        corpus_name="toy_corpus",
+    )
+    assert report.n_test == 1
+    assert report.n_unparseable == 1
+    assert report.n_exact == 1

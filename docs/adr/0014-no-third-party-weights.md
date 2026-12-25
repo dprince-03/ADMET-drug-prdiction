@@ -58,6 +58,17 @@ published or commercialised, ask Graphcore to confirm in writing.
 and the paper is cited — Kläser et al., *MiniMol: A Parameter-Efficient Foundation Model for
 Molecular Learning*, arXiv:2404.14986.
 
+**A second licence sits underneath the first, found on 2026-12-25 while measuring pretraining
+overlap.** The weights are MIT, but they were trained on Graphium's LargeMix, published on Zenodo
+record 8206704 under **CC BY-NC-SA 4.0** — non-commercial, share-alike. Whether a trained weight
+is a derivative of its training data is unsettled, and we are not going to settle it here. What
+can be said plainly: the "commercial use permitted" row above rests on the MIT grant over the
+weights alone, and there is a non-commercial licence one step upstream of them. The written
+confirmation to ask Graphcore for should name the training data as well as the weights.
+
+For the measurement itself this changes nothing — reading a corpus to count InChIKeys is neither
+commercial use nor redistribution, and no part of LargeMix enters training here.
+
 ### What it costs
 
 The research question narrows. *"Does self-supervised stage-1 training help a GNN on small ADMET

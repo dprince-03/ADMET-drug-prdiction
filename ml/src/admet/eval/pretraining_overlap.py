@@ -99,6 +99,83 @@ def overlap_for_dataset(
     )
 
 
+@dataclass(frozen=True)
+class MoleculeOverlap:
+    """Per-molecule exposure counts for one endpoint against one corpus.
+
+    Counted per molecule, not per key set. Set sizes cannot be subtracted from one another:
+    stereoisomers in the test split share a connectivity block, so the skeleton set is smaller
+    than the full-key set and `n_connectivity - n_exact` can come out negative -- which says
+    nothing about residual exposure and looks like a finding.
+    """
+
+    dataset: str
+    corpus: str
+    n_test: int
+    n_unparseable: int
+    n_exact: int
+    n_connectivity: int
+    n_connectivity_not_exact: int
+    """Molecules whose connectivity is in the corpus but whose exact key is not.
+
+    An exact-key filter -- which is what MiniMol's authors appear to have applied to the ADMET
+    test sets -- leaves precisely these behind: the same scaffold as a test compound under a
+    different stereochemistry, salt form or tautomer.
+    """
+
+    def as_row(self) -> dict[str, object]:
+        return {
+            "dataset": self.dataset,
+            "corpus": self.corpus,
+            "n_test": self.n_test,
+            "n_unparseable": self.n_unparseable,
+            "n_exact": self.n_exact,
+            "fraction_exact": self.n_exact / self.n_test if self.n_test else 0.0,
+            "n_connectivity": self.n_connectivity,
+            "fraction_connectivity": (self.n_connectivity / self.n_test if self.n_test else 0.0),
+            "n_connectivity_not_exact": self.n_connectivity_not_exact,
+        }
+
+
+def molecule_level_overlap(
+    *,
+    dataset: str,
+    test_smiles: list[str],
+    corpus_keys: set[str],
+    corpus_name: str,
+) -> MoleculeOverlap:
+    """Classify each test molecule once, against both the exact and the connectivity key."""
+    from rdkit import Chem
+    from rdkit.Chem import inchi
+
+    corpus_skeletons = skeleton_keys(corpus_keys)
+    n_exact = n_connectivity = n_residual = unparseable = 0
+    for item in test_smiles:
+        mol = Chem.MolFromSmiles(item)
+        if mol is None:
+            unparseable += 1
+            continue
+        try:
+            key = str(inchi.MolToInchiKey(mol))
+        except Exception:  # RDKit raises a bare Exception when InChI generation fails
+            unparseable += 1
+            continue
+        exact = key in corpus_keys
+        connectivity = key.split("-")[0] in corpus_skeletons
+        n_exact += exact
+        n_connectivity += connectivity
+        n_residual += connectivity and not exact
+    return MoleculeOverlap(
+        dataset=dataset,
+        corpus=corpus_name,
+        n_test=len(test_smiles) - unparseable,
+        n_unparseable=unparseable,
+        n_exact=n_exact,
+        n_connectivity=n_connectivity,
+        n_connectivity_not_exact=n_residual,
+    )
+
+
 def write_report(reports: list[OverlapReport], path: Path) -> pd.DataFrame:
     """Committed, like the drop and contamination logs -- it is a result, not an intermediate."""
     frame = pd.DataFrame([report.as_row() for report in reports])

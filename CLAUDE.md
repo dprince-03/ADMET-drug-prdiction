@@ -50,7 +50,8 @@ weights ship inside that MIT-licensed wheel, with `License-File: LICENSE` applyi
 distribution. But no document anywhere uses the word *weights* — the README says "the included
 code". Treating them as MIT is a reasonable reading, not an explicit grant. Ship the MIT notice
 with any artefact containing them, cite arXiv:2404.14986, and get written confirmation before
-publishing or commercialising.
+publishing or commercialising — **including about the training data**, which is CC BY-NC-SA 4.0
+(non-commercial) one step upstream of the MIT weights.
 
 Two things survive from the withdrawn rule and still bind:
 
@@ -71,6 +72,14 @@ Before any auxiliary source enters training: canonicalise, compute InChIKeys, dr
 key appears in any of the 22 test splits, log the count to `data/logs/contamination.csv`, and
 assert the intersection is empty. A pipeline that fails this **halts**; it does not warn.
 Near-duplicate screening at 0.95 Tanimoto is a second pass. See [04-DATA](docs/04-DATA.md) §3.
+
+**Filter on connectivity, not only on the exact key.** Measured 2026-12-25: 69.1% of the 22 test
+splits appears by exact InChIKey in the LargeMix corpora as published, and a further 4.2% appears
+only as a different stereoisomer, salt form or tautomer. An exact-key filter leaves that 4.2%
+behind. The three `cyp*_veith` endpoints sit at ~97% because they and PCBA_1328 are both PubChem
+BioAssay — the same assays entering the project as benchmark and as corpus. See
+[23-MODEL-RESULTS](docs/23-MODEL-RESULTS.md) for what that does and does not imply about MiniMol,
+whose authors did screen the test splits.
 
 ## 2. Do not deviate from the TDC benchmark protocol
 

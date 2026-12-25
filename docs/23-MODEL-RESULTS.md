@@ -203,3 +203,91 @@ present. Sum pooling remains untested.
 A sweep over `gnn_l2`, `gnn_l3`, `gnn_h128`, `gnn_h64` on three endpoints, five seeds each.
 `gnn` with the descriptor path is the experiment after that, and it is deliberately **not** run
 first: it would improve the number whichever explanation is true, and leave the cause tangled.
+
+---
+
+## Pretraining overlap: what MiniMol has already seen
+
+Measured **before** any MiniMol score was read, which is the only order in which the number is
+useful. Reproduce with:
+
+```
+python -I ml/scripts/measure_pretraining_overlap.py \
+    --corpus L1000_VCAP=<dir>/LINCS_L1000_VCAP_0-4.csv \
+    --corpus L1000_MCF7=<dir>/LINCS_L1000_MCF7_0-4.csv \
+    --corpus PCBA_1328=<dir>/PCBA_1328_1564k.parquet
+```
+
+Full table: `ml/results/pretraining_overlap.csv`. Corpora are Graphium LargeMix (Beaini et al.,
+arXiv:2310.04292) from Zenodo record 8206704, md5-verified against the published checksums.
+
+### The headline
+
+Of the **15,935** molecules across the 22 TDC ADMET test splits, as published on Zenodo:
+
+| | molecules | share |
+|---|---:|---:|
+| exact InChIKey present in a measured corpus | 11,006 | **69.1%** |
+| connectivity block present | 11,679 | 73.3% |
+| connectivity present, exact key absent | 673 | 4.2% |
+
+Worst endpoints, exact-key:
+
+| endpoint | test | exact | share |
+|---|---:|---:|---:|
+| cyp2c9_veith | 2,399 | 2,337 | **97.4%** |
+| cyp3a4_veith | 2,454 | 2,384 | **97.1%** |
+| cyp2d6_veith | 2,595 | 2,516 | **97.0%** |
+| bioavailability_ma | 128 | 112 | 87.5% |
+| dili | 96 | 75 | 78.1% |
+
+The three CYP Veith endpoints are not a surprise once stated plainly: **they are PubChem BioAssay
+data, and PCBA_1328 is PubChem BioAssay data.** It is the same assay collection entering the
+project twice, once as a benchmark and once as a pretraining corpus.
+
+### Why this is not yet a leak claim
+
+MiniMol's paper, section 4.1, verbatim:
+
+> "we remove molecules in the ADMET group test sets from our pre-training data to avoid potential
+> leakage of test labels (7% of MCF7, 4% of VCAP, 0.6% of PCBA, 0.07% of PCQM4M_G25/N4)."
+
+**The authors screened the test splits before pretraining.** The corpora on Zenodo are the
+unfiltered ones, so the 69.1% above largely measures *what they removed*, not what the released
+checkpoint saw.
+
+That reading is independently corroborated by arithmetic: 0.6% of PCBA's 1,562,549 unique keys is
+≈ 9,375 molecules, and our PCBA exact matches summed over the 22 endpoints come to 10,972 (with
+molecules shared between endpoints counted once per endpoint). The two agree closely enough to
+conclude their removal was real and targeted the molecules we find.
+
+So the statement that was going into this document before the paper was read — "the pretraining
+corpus was not screened against the benchmark test splits" — **is false**, and would have been an
+accusation rather than a limitation.
+
+### What is actually unresolved
+
+1. **673 molecules (4.2%)** share a corpus molecule's connectivity but not its full InChIKey — a
+   different stereoisomer, salt form or tautomer. An exact-key filter leaves exactly these behind.
+   The paper does not say what its filter matched on, so this is an upper bound on what the
+   removal missed, not a measurement of what it missed.
+2. The paper says *test* sets. It does not say whether ADMET **train and validation** molecules
+   were also removed. Those are not a scoreboard leak, but they do mean the fine-tuning split may
+   be partly re-seen data.
+3. **PCQM4M_G25/N4 is not measured here** — 3.81M molecules, 2.5 GB, quantum chemistry on a
+   different molecular distribution. The paper states 0.07% removal, which is ≈ 2,670 molecules.
+   Unmeasured, and stated as unmeasured.
+
+### The standing qualification
+
+This measures **structure overlap, not label leakage.** A molecule present in a pretraining corpus
+without the benchmark's own label is weaker evidence than one present with it. PCBA carries
+bioassay labels and L1000 carries transcriptomic ones; neither is the ADMET endpoint being
+predicted. Any sentence quoting these figures carries that distinction with it.
+
+### Consequence for the scale comparison
+
+ADR-0014 keeps the from-scratch and self-supervised rows so the gap to MiniMol measures the return
+on pretraining scale. That gap is now confounded: our stage-1 corpus (ZINC, 249,413 molecules) was
+never screened against the test splits either, and MiniMol's was. The comparison is still worth
+reporting, but it is a comparison of two differently-screened pipelines, not a clean scale axis.
