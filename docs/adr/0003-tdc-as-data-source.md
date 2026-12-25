@@ -2,6 +2,15 @@
 
 **Status:** Accepted · **Date:** 2026-12-23
 
+## Amendment, 2026-12-25 — scope widened
+
+TDC's 22-dataset benchmark group **remains the sole source of evaluation data**, and that part of
+this decision is unchanged and load-bearing. Auxiliary *training* data is now also drawn from the
+rest of TDC's ADMET collection (41 datasets), Polaris, PharmaBench and the bioassay sets.
+
+Every auxiliary source is InChIKey-filtered against the 22 test splits before use, enforced by a
+pipeline assertion that halts the run. See [04-DATA](../04-DATA.md) §2 and §3, and CLAUDE.md §1b.
+
 ## Context
 
 The original implementation used `drugbank_approved.csv`, which carries no ADMET labels. Labels were

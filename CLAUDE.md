@@ -36,20 +36,41 @@ metrics (the original reported MAE 0.2134) that mean nothing.
 - If you find yourself generating labels because a dataset does not have them, stop and raise it.
   That is the exact failure this rule prevents.
 
-## 1a. No third-party model weights
+## 1a. The GNN branch is MiniMol; guard the test splits instead
 
-Nothing downloaded that someone else trained — not MiniMol, MolE, Uni-Mol, ChemBERTa, ImageMol,
-VGG16 or any ImageNet backbone. Architectures may be reimplemented; **weights may not be fetched.**
+The earlier rule here forbade third-party model weights. **That rule is withdrawn** — reversed by
+the project owner on 2026-12-25, after the constraint was built, measured and found not to pay.
+See the reversal note at the top of [ADR-0014](docs/adr/0014-no-third-party-weights.md).
 
-Training happens in two stages, both here:
+The GNN branch uses **MiniMol**, a published GINE-based foundation model: ~10M parameters,
+pretrained on ~6M molecules and ~500M labels across ~3,300 tasks.
 
-- **stage-1** — self-supervised, on unlabelled ZINC molecules. Our code, our GPU, our checkpoint.
-- **stage-2** — supervised, on the 22 labelled TDC datasets.
+**Licence position, checked before adoption.** The code is MIT (Graphcore Ltd, 2024) and the
+weights ship inside that MIT-licensed wheel, with `License-File: LICENSE` applying it to the whole
+distribution. But no document anywhere uses the word *weights* — the README says "the included
+code". Treating them as MIT is a reasonable reading, not an explicit grant. Ship the MIT notice
+with any artefact containing them, cite arXiv:2404.14986, and get written confirmation before
+publishing or commercialising.
 
-Use those two terms in code, configs and prose. Never write "pretrained model" unqualified — the
-phrase means both "a training stage we ran" and "someone else's weights", and the ambiguity has
-already caused confusion. See [ADR-0014](docs/adr/0014-no-third-party-weights.md) and
-[21-STRATEGY](docs/21-STRATEGY.md).
+Two things survive from the withdrawn rule and still bind:
+
+- **Terminology.** Say **stage-1** (pretraining, whoever did it) and **stage-2** (fine-tuning on
+  the 22 labelled datasets). Never "pretrained model" unqualified — it means both a training
+  stage and a downloaded artefact, and the ambiguity has already cost time here.
+- **Attribution.** Any result obtained with MiniMol is **labelled as such in every table**. The
+  from-scratch and self-supervised runs stay in the results as configurations; they are what
+  quantifies the return on pretraining scale.
+
+## 1b. Never contaminate the test splits
+
+The 22 TDC benchmark test splits are the scoreboard. Auxiliary training data now comes from
+Polaris, PharmaBench, the wider TDC ADMET collection and the bioassay sets, all curated from
+overlapping literature — so they **will** contain test molecules unless filtered.
+
+Before any auxiliary source enters training: canonicalise, compute InChIKeys, drop every row whose
+key appears in any of the 22 test splits, log the count to `data/logs/contamination.csv`, and
+assert the intersection is empty. A pipeline that fails this **halts**; it does not warn.
+Near-duplicate screening at 0.95 Tanimoto is a second pass. See [04-DATA](docs/04-DATA.md) §3.
 
 ## 2. Do not deviate from the TDC benchmark protocol
 

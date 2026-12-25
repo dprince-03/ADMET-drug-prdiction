@@ -1,6 +1,6 @@
 # ADR-0014 — No third-party weights; two-stage training of our own networks
 
-**Status:** Accepted · **Date:** 2026-12-25 · **Amends** [ADR-0004](0004-drop-vgg16.md) · **Implements** [21-STRATEGY](../21-STRATEGY.md)
+**Status:** Reversed 2026-12-25 · **Date:** 2026-12-25 · Amends ADR-0004
 
 > **Numbering note.** [21-STRATEGY](../21-STRATEGY.md) and the strategy brief refer to this decision
 > as *ADR-0011*. That number was already taken by
@@ -8,6 +8,85 @@
 > use. Renumbering committed ADRs would break inbound links from `04-DATA`, `16-BACKEND` and
 > `CLAUDE.md`, so this decision takes the next free number. The content is unchanged. Anywhere the
 > prose says "ADR-0011" about third-party weights, it means this file.
+
+## Reversal, 2026-12-25 — same day it was adopted
+
+**The no-third-party-weights constraint is withdrawn. The GNN branch is MiniMol.**
+
+Decided by the project owner on 2026-12-25, deliberately and with the cost understood, rather
+than drifting. Everything below the horizontal rule is retained as the record of the original
+decision and its reasoning.
+
+> **Numbering note.** The revision notes circulated with this reversal refer to it as
+> "ADR-0011". ADR-0011 in this repository is *no user accounts*. The weights decision is, and
+> has always been, **ADR-0014** — this file. Cross-references elsewhere should say 0014.
+
+### Why: the constraint was tested by experiment, and it did not pay
+
+It was adopted in the morning and measured the same day. Self-supervised stage-1 on ZINC-250k
+was built and run in full.
+
+| Finding | Evidence |
+|---|---|
+| The pretext task saturates almost immediately | 8,000 molecules × 1 epoch: 0.1294. 244,425 × 30 epochs: 0.1236. Roughly 900× the compute for 4.5%. |
+| Stage-1 helps, inconsistently | clearance +0.0745 (p=0.014), BBB +0.0274 (p=0.110), bioavailability −0.0434 — but that endpoint is near chance and so uninformative |
+| Depth is not the limiting factor | 3 vs 5 layers on clearance: 0.4044 vs 0.4042, p=0.989 |
+| Capacity helps weakly | 14× smaller: +0.0505 on clearance, p=0.091. Direction consistent, significance absent at 5 seeds. |
+| Capacity and gradient flow are not the constraint | The GNN memorises 100 molecules to train AUROC 1.0000 |
+| The DNN baseline beat every GNN configuration | all three endpoints |
+
+The constraint cost more than it bought. MiniMol's published figures exceed our DNN baseline on
+these endpoints, and nothing built under the constraint came close.
+
+### Licence, checked before adopting — and the answer is qualified
+
+| What | Finding |
+|---|---|
+| Source code | **MIT**, "Copyright (c) 2024 Graphcore Ltd." |
+| Weights | Shipped **inside** the MIT-licensed wheel, at `minimol/ckpts/minimol_v1/state_dict.pth` (20.8 MB). Loaded from package resources; nothing is downloaded at runtime. |
+| Distribution metadata | `License-File: LICENSE` — the MIT text applies to the distribution, which contains the checkpoint. `License: UNKNOWN` in the legacy field, which modern packaging leaves unset when `License-File` is used. |
+| Commercial use, redistribution, derivatives | Permitted by the MIT grant, provided the copyright and permission notice travel with it. |
+
+**The qualification, stated rather than glossed:** the README and the PyPI page both phrase it as
+"the included code is released under the MIT license". No document anywhere says the word
+*weights*. The basis for treating them as MIT is that they are distributed inside a package whose
+packaging metadata applies that licence to the whole distribution, and no separate or conflicting
+weights licence exists. That is a reasonable reading, not an explicit grant. If this work is ever
+published or commercialised, ask Graphcore to confirm in writing.
+
+**Obligation accepted:** the MIT notice ships with any artefact of ours containing these weights,
+and the paper is cited — Kläser et al., *MiniMol: A Parameter-Efficient Foundation Model for
+Molecular Learning*, arXiv:2404.14986.
+
+### What it costs
+
+The research question narrows. *"Does self-supervised stage-1 training help a GNN on small ADMET
+datasets?"* was answerable only while we trained the encoder. It becomes *"what does multi-view
+fusion add on top of a foundation model?"*, which is a more crowded question with a smaller
+claim attached.
+
+### What is kept
+
+The scratch and stage-1 runs on three endpoints **stay in the results as configurations**, not
+deleted:
+
+| Config | What it is | Measured |
+|---|---|---|
+| `gnn_scratch` | our GINE, random init | BBB 0.869, clearance 0.404, bioavailability 0.586 |
+| `gnn_ssl` | our GINE, stage-1 on ZINC-250k | BBB 0.897, clearance 0.479 |
+| `gnn_minimol` | MiniMol embeddings | to be measured |
+
+The gap between the second and third quantifies **the return on pretraining scale** — 250k
+unlabelled molecules against 6M molecules and ~500M labels across ~3,300 tasks. That is a finding
+the abandoned path paid for, and the new path cannot produce it alone.
+
+### What survives from the original decision and still binds
+
+- **Terminology.** stage-1 is pretraining, whoever did it; stage-2 is fine-tuning on the 22
+  labelled datasets. Never "pretrained model" unqualified.
+- **Attribution.** Any result obtained with MiniMol is labelled as such in every table.
+
+---
 
 ## Context
 

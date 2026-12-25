@@ -1,5 +1,29 @@
 # 05 — Models
 
+> **Revised 2026-12-25.** The GNN branch is **MiniMol**, a published GINE-based foundation model.
+> The no-third-party-weights constraint was built, tested by experiment and withdrawn the same
+> day — see the reversal note in [ADR-0014](adr/0014-no-third-party-weights.md). The LSTM and CNN
+> branches are still trained here. Terminology is unchanged: **stage-1** is pretraining, whoever
+> did it; **stage-2** is fine-tuning on the 22 labelled datasets.
+>
+> **MiniMol's own design is the same finding from the other direction.** It produces embeddings
+> consumed by a simple MLP. That is what our own ablation found: the DNN baseline wins because
+> fingerprints and descriptors are already a good representation, and a GNN trained on 447
+> examples cannot build one. MiniMol supplies the representation; the MLP does the rest.
+>
+> **Retained as configurations, not replaced.** `gnn_scratch` (our GINE, random init — BBB 0.869,
+> clearance 0.404, bioavailability 0.586) and `gnn_ssl` (our GINE, stage-1 on ZINC-250k — BBB
+> 0.897, clearance 0.479) stay in the ablation grid beside `gnn_minimol`. The gap between the
+> second and third quantifies the return on pretraining scale: 250k unlabelled molecules against
+> 6M molecules and ~500M labels.
+>
+> **Architecture findings kept for the write-up.** Depth is irrelevant here (3 vs 5 layers on
+> clearance: 0.4044 vs 0.4042, p=0.989). Capacity helps weakly (14x fewer parameters, +0.0505 on
+> clearance, p=0.091). `bioavailability_ma` is uninformative for architecture work — every
+> configuration landed between 0.543 and 0.586 against a chance level of 0.500. The model
+> memorises 100 molecules to train AUROC 1.0000, so capacity and gradient flow were never the
+> constraint; learning a representation from a few hundred labelled examples is.
+
 Every default below is a starting point written into `configs/`, not a constant in a module.
 
 ---

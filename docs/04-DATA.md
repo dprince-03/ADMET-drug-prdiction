@@ -134,7 +134,11 @@ PubChem BioAssay would mix assay protocols, break comparability with the leaderb
 contaminating the TDC test splits — see §9.
 
 Promoted from optional to required by [ADR-0014](adr/0014-no-third-party-weights.md): with no
-third-party weights available, stage-1 is the only route to a network that knows any chemistry
+third-party weights available, stage-1 was the only route to a network that knows any chemistry.
+**Superseded 2026-12-25:** the constraint was withdrawn and the GNN branch is MiniMol, so ZINC
+drops back to optional — retained because the scratch-versus-stage-1 comparison already run on
+three endpoints stays in the results table as a reference point. See
+[ADR-0014](adr/0014-no-third-party-weights.md)
 before it sees 475 labelled molecules.
 
 ## 6. Cleaning pipeline
@@ -263,7 +267,14 @@ SELECT dataset, count(*), avg(Y) FROM 'data/processed/*.parquet' GROUP BY 1;
 - **No label may be a computed function of the molecule.** See [CLAUDE.md](../CLAUDE.md) §1.
 - **No labels from outside TDC.** Unlabelled structures only, and checked against the test splits by
   InChIKey before use (§5).
-- **No third-party model weights.** Structures and reactions cross the network; weights never do.
+- **No label may be a computed function of the molecule.** See CLAUDE.md section 1.
+- **The 22 benchmark test splits are sacred.** Nothing from any auxiliary source may touch them.
+  Every auxiliary source is InChIKey-filtered before use, the count logged to
+  `data/logs/contamination.csv`, and the empty intersection asserted. The pipeline halts on a
+  violation; it does not warn.
+- ~~No third-party model weights.~~ **Withdrawn 2026-12-25** — the GNN branch is MiniMol. The
+  MIT notice ships with any artefact containing its weights, and every table says which rows
+  used it. See [ADR-0014](adr/0014-no-third-party-weights.md).
   See [CLAUDE.md](../CLAUDE.md) §1a and [ADR-0014](adr/0014-no-third-party-weights.md).
 - Raw downloads are immutable; every transformation writes new files.
 - No dataset is committed to the repository.

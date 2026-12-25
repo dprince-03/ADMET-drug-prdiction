@@ -1,5 +1,12 @@
 # 21 — Competitive strategy
 
+> **Revised 2026-12-25.** This document originally specified a no-third-party-weights constraint
+> with self-supervised stage-1 on ZINC-250k. That was built, run, and withdrawn the same day on
+> the evidence — see the reversal note in [ADR-0014](adr/0014-no-third-party-weights.md). The GNN
+> branch is now MiniMol. The sections below are retained as the record of what was tried and what
+> it measured, because the scratch-versus-stage-1 comparison is a result the abandoned path paid
+> for and the new path cannot produce on its own.
+
 How this project aims at results worth publishing, under one hard constraint: **no third-party model
 weights**. Everything is trained here, by this project, on this hardware.
 

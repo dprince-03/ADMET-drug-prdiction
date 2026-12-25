@@ -17,4 +17,4 @@ One file per decision that would otherwise be re-argued. Format: context, decisi
 | [0011](0011-no-user-accounts.md) | No user accounts in v1; IP rate limiting, capability links, API keys if gating is needed | Accepted |
 | [0012](0012-cross-split-duplicates.md) | Standardisation collapses 30 molecules across the TDC split; the training-side copy is removed | Accepted |
 | [0013](0013-tdc-supplied-validation-split.md) | The validation split is TDC's own, uneven fractions included | Accepted |
-| [0014](0014-no-third-party-weights.md) | No third-party weights; two-stage training of our own networks | Accepted |
+| [0014](0014-no-third-party-weights.md) | No third-party weights; two-stage training of our own networks | **Reversed 2026-12-25** — GNN branch is MiniMol |
