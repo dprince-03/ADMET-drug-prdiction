@@ -23,7 +23,9 @@ from torch import nn
 
 #: Path order. Fixed, because the gate column index is written to `gates.parquet` and a reordering
 #: would silently relabel every row of the published heatmap.
-PATHS: tuple[str, ...] = ("gnn", "lstm", "cnn", "descriptors")
+# `minimol` sits where `gnn` does -- it IS the graph view (ADR-0014), so a fusion config carries
+# one or the other, never both. Listed here so the gate can weight it like any other path.
+PATHS: tuple[str, ...] = ("gnn", "minimol", "lstm", "cnn", "descriptors")
 
 
 @dataclass(frozen=True)

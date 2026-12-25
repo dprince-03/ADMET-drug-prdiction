@@ -261,7 +261,7 @@ def test_unimplemented_branch_is_rejected_not_ignored() -> None:
             edge_dim=edge_feature_dim(),
             branches=("gnn", "sequence"),
         )
-    assert IMPLEMENTED_BRANCHES == ("gnn", "lstm", "cnn", "dnn")
+    assert IMPLEMENTED_BRANCHES == ("gnn", "lstm", "cnn", "dnn", "minimol")
 
 
 def test_empty_branch_list_is_rejected() -> None:

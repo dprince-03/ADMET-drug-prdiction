@@ -19,6 +19,7 @@ from admet.models.cnn import DescriptorEncoder, FingerprintMLP, ImageEncoder
 from admet.models.fusion import PATHS, GatedFusion
 from admet.models.gnn import GINEEncoder
 from admet.models.heads import EndpointHead, masked_loss
+from admet.models.minimol_branch import MiniMolHead
 from admet.models.sequence import SequenceEncoder
 
 logger = logging.getLogger(__name__)
@@ -26,13 +27,16 @@ logger = logging.getLogger(__name__)
 #: Branches this module knows how to build. A config naming anything else is rejected at
 #: construction rather than silently ignored, so asking for a branch that does not exist fails
 #: loudly instead of quietly training a smaller model than the experiment record claims.
-IMPLEMENTED_BRANCHES = ("gnn", "lstm", "cnn", "dnn")
+IMPLEMENTED_BRANCHES = ("gnn", "lstm", "cnn", "dnn", "minimol")
 
 #: How a branch name expands into fusion paths. `cnn` contributes two, because 06-EVALUATION
 #: section 4a defines the `gnn+cnn` configuration as "what the image **and descriptor** views add"
 #: -- the descriptor MLP travels with that branch but is gated separately (05-MODELS section 5).
 BRANCH_PATHS: dict[str, tuple[str, ...]] = {
     "gnn": ("gnn",),
+    # MiniMol replaces the graph view rather than joining it: two GINE encoders reading the same
+    # molecule would be largely redundant, and ADR-0014 adopts it AS the GNN branch.
+    "minimol": ("minimol",),
     "lstm": ("lstm",),
     "cnn": ("cnn", "descriptors"),
 }
@@ -82,6 +86,8 @@ class AdmetLitModule(L.LightningModule):
         gnn_hidden: int = 300,
         gnn_out: int = 256,
         gnn_dropout: float = 0.2,
+        minimol_hidden: int = 256,
+        minimol_out: int = 256,
         head_hidden: int = 128,
         head_dropout: float = 0.1,
         learning_rate: float = 1e-3,
@@ -130,6 +136,7 @@ class AdmetLitModule(L.LightningModule):
         self.image: ImageEncoder | None = None
         self.descriptor: DescriptorEncoder | None = None
         self.dnn: FingerprintMLP | None = None
+        self.minimol: MiniMolHead | None = None
         self.fusion: GatedFusion | None = None
 
         if "dnn" in self.branches:
@@ -154,6 +161,11 @@ class AdmetLitModule(L.LightningModule):
                     dropout=gnn_dropout,
                 )
                 dims["gnn"] = gnn_out
+            if "minimol" in self.paths:
+                self.minimol = MiniMolHead(
+                    hidden=minimol_hidden, out_dim=minimol_out, dropout=trunk_dropout
+                )
+                dims["minimol"] = minimol_out
             if "lstm" in self.paths:
                 if vocab_size < 1:
                     raise ValueError(
@@ -234,6 +246,14 @@ class AdmetLitModule(L.LightningModule):
         encoded: dict[str, torch.Tensor] = {}
         if self.gnn is not None:
             encoded["gnn"] = self.gnn(batch)
+        if self.minimol is not None:
+            if not hasattr(batch, "minimol"):
+                raise ValueError(
+                    "the minimol branch needs cached MiniMol embeddings, and this dataset was "
+                    "prepared without them. Run `admet featurise minimol` in the MiniMol "
+                    "environment; the training environment does not carry graphium."
+                )
+            encoded["minimol"] = self.minimol(batch.minimol)
         if self.sequence is not None:
             encoded["lstm"] = self.sequence(batch.token_ids, batch.token_mask)
         if self.image is not None:

@@ -1,0 +1,13 @@
+# MiniMol as the GNN branch, frozen: a head over cached embeddings.
+# Third-party weights (Graphcore Ltd, MIT) -- every result from this config is labelled as such.
+# See ADR-0014 for the reversal and the licence basis.
+name: minimol
+branches: [minimol]
+minimol_hidden: 256
+minimol_out: 256
+trunk_dropout: 0.1
+head_hidden: 128
+head_dropout: 0.1
+learning_rate: 1.0e-3
+weight_decay: 1.0e-5
+scheduler_patience: 10

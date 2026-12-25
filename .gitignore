@@ -131,3 +131,4 @@ Thumbs.db
 .anchor/
 ml/results/predictions/
 ml/results/history.parquet
+.venv-minimol/

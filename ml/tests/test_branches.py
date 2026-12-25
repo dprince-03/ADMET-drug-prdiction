@@ -245,7 +245,9 @@ def test_path_order_is_canonical_regardless_of_config_order() -> None:
     """The gate column index is written to gates.parquet; reordering would relabel the heatmap."""
     fusion = GatedFusion(dims={"descriptors": 64, "gnn": 256})
     assert fusion.active == ("gnn", "descriptors")
-    assert PATHS == ("gnn", "lstm", "cnn", "descriptors")
+    # `minimol` sits beside `gnn`: it is the graph view supplied by third-party weights
+    # (ADR-0014), so a configuration carries one or the other, never both.
+    assert PATHS == ("gnn", "minimol", "lstm", "cnn", "descriptors")
 
 
 def test_fusion_refuses_an_unknown_path() -> None:
