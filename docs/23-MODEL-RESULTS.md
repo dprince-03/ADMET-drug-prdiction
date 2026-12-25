@@ -7,6 +7,18 @@ cd ml
 admet eval report --results results/ --model <config> --out ../docs/_generated/<config>.md
 ```
 
+> **Read this before quoting any GNN number below.** On `bioavailability_ma` the GNN scores
+> AUROC 0.5855 +/- 0.0443. Chance is 0.500. That confidence interval reaches down to roughly
+> 0.50, so on that endpoint the model is near chance -- it is not underperforming, it is barely
+> working. A near-chance model is a configuration problem until proven otherwise, and nothing
+> here should be written up as "GNNs underperform on ADMET". Doing so would repeat the 2024
+> failure in mirror image: taking a number at face value without interrogating where it came
+> from. Diagnosis is under way in section "Is the GNN mis-configured?" below.
+>
+> The same caveat voids the stage-1 reading on that endpoint. Transfer cannot be measured into a
+> model that did not learn the task; 0.5855 and 0.5421 are two draws from near-chance, and the
+> gap between them is probably not an effect in either direction.
+
 **Status: the grid is incomplete.** Numbers below are partial and labelled as such. An endpoint
 with fewer than 5 seeds is not reported. Nothing here is final, and the headline finding may not
 survive the remaining endpoints — it is written now because burying an inconvenient early result
@@ -144,3 +156,50 @@ admet eval plots  --results results/
 
 R-1 holds: two runs of the same config and seed produce an identical metric, verified on
 `caco2_wang` (`ml/tests/test_reproducibility.py`, marked slow).
+
+
+## Is the GNN mis-configured?
+
+Three candidate explanations, and a diagnostic that separates them.
+
+1. **Over-smoothing.** Five message-passing layers on molecules of 20-50 atoms, graph diameter
+   8-12. After five rounds every atom has aggregated most of the molecule and node states
+   converge. It presents as underfitting.
+2. **Over-parameterisation.** 1,389,880 parameters against 447 training molecules on
+   `bioavailability_ma` -- about 3,100 parameters per example.
+3. **Missing descriptors.** The `gnn` configuration receives the graph alone; `dnn` also receives
+   the RDKit descriptor vector.
+
+### The decisive test: can it memorise 100 molecules?
+
+Dropout and weight decay off, 300 epochs, training AUROC measured on the same 100 molecules.
+If it cannot reach ~1.0 on data it has seen, the fault is optimisation or architecture and no
+quantity of data or pretraining will repair it.
+
+| Epoch | Train loss | Train AUROC |
+|---:|---:|---:|
+| 60 | 0.0996 | 0.9227 |
+| 120 | 0.1759 | 0.9872 |
+| 180 | 0.0767 | 0.9941 |
+| 240 | 0.0017 | 0.9984 |
+| 300 | 0.2789 | **1.0000** |
+
+**It memorises them perfectly.** So gradients flow, the readout works, and five layers do not
+collapse the node representations past the point of discrimination. **Explanation 1 is ruled
+out as a blocking fault.** Over-smoothing may still cost generalisation, which the layer sweep
+tests separately, but it is not what prevents this model from learning.
+
+What remains is a generalisation problem: capacity far exceeding the data, and an input that
+omits the descriptors. Those are explanations 2 and 3, and they are not mutually exclusive.
+
+### Readout, for the record
+
+Already `concat(global_mean_pool, global_max_pool)` -- not mean alone. The common criticism that
+mean pooling normalises away molecular size does not apply as stated, since max pooling is
+present. Sum pooling remains untested.
+
+### Running
+
+A sweep over `gnn_l2`, `gnn_l3`, `gnn_h128`, `gnn_h64` on three endpoints, five seeds each.
+`gnn` with the descriptor path is the experiment after that, and it is deliberately **not** run
+first: it would improve the number whichever explanation is true, and leave the cause tangled.
