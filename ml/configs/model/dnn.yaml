@@ -1,0 +1,26 @@
+# The `dnn` cell of the ablation grid (06-EVALUATION §4a): an MLP on the SAME fingerprint and
+# descriptors XGBoost sees.
+#
+# This is the configuration that isolates whether GRAPH STRUCTURE earns its place. XGBoost
+# says whether deep learning helps at all; this says whether message passing does. If the GNN
+# cannot beat it on identical features, the graph contributed nothing.
+#
+# Standalone: combining it with a fusion branch is rejected, because the comparison would no
+# longer answer that question.
+
+name: dnn
+
+branches: [dnn]
+
+# fingerprint_dim and descriptor_dim come from the featurised layer at runtime.
+dnn_out: 256
+trunk_dropout: 0.2
+
+# ── Prediction head ──────────────────────────────────────────────────────────────
+head_hidden: 128
+head_dropout: 0.1
+
+# ── Optimisation (05-MODELS §7) ──────────────────────────────────────────────────
+learning_rate: 1.0e-3
+weight_decay: 1.0e-5
+scheduler_patience: 10

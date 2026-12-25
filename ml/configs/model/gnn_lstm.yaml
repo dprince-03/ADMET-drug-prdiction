@@ -1,0 +1,39 @@
+# Graph + sequence, gated (06-EVALUATION §4a): what the sequence view adds to the graph.
+
+name: gnn_lstm
+
+branches: [gnn, lstm]
+
+# The GNN half is identical to configs/model/gnn.yaml, so the comparison isolates the added branch
+# rather than confounding it with a differently-sized graph encoder.
+gnn_layers: 5
+gnn_hidden: 300
+gnn_out: 256
+gnn_dropout: 0.2
+
+# ── BiLSTM over SMILES tokens (05-MODELS §3) ─────────────────────────────────────
+# vocab_size is NOT set here: it is read from the fold's own vocab.json, which is fitted on the
+# train split only. A literal here would silently undersize the embedding on some endpoints.
+lstm_layers: 2
+lstm_hidden: 256
+lstm_out: 256
+lstm_dropout: 0.3
+lstm_embedding: 128
+
+# ── Fusion trunk (05-MODELS §5) ──────────────────────────────────────────────────
+trunk_hidden: 512
+trunk_out: 256
+trunk_dropout: 0.2
+
+# The gate is the project's interesting output, not an implementation detail. Set false for the
+# ungated concatenation ablation, which reports all-ones gates so gates.parquet keeps its shape.
+gate_enabled: true
+
+# ── Prediction head ──────────────────────────────────────────────────────────────
+head_hidden: 128
+head_dropout: 0.1
+
+# ── Optimisation (05-MODELS §7) ──────────────────────────────────────────────────
+learning_rate: 1.0e-3
+weight_decay: 1.0e-5
+scheduler_patience: 10

@@ -15,15 +15,32 @@ import numpy.typing as npt
 import torch
 
 from admet.eval.metrics import direction, score
+from admet.models.cnn import DescriptorEncoder, FingerprintMLP, ImageEncoder
+from admet.models.fusion import PATHS, GatedFusion
 from admet.models.gnn import GINEEncoder
 from admet.models.heads import EndpointHead, masked_loss
+from admet.models.sequence import SequenceEncoder
 
 logger = logging.getLogger(__name__)
 
-#: Branches this module knows how to build. Phase 3 ships `gnn` only; `sequence` and `cnn` arrive in
-#: phase 4 and are rejected here rather than silently ignored, so a config asking for a branch that
-#: does not exist fails at construction instead of training a quietly smaller model.
-IMPLEMENTED_BRANCHES = ("gnn",)
+#: Branches this module knows how to build. A config naming anything else is rejected at
+#: construction rather than silently ignored, so asking for a branch that does not exist fails
+#: loudly instead of quietly training a smaller model than the experiment record claims.
+IMPLEMENTED_BRANCHES = ("gnn", "lstm", "cnn", "dnn")
+
+#: How a branch name expands into fusion paths. `cnn` contributes two, because 06-EVALUATION
+#: section 4a defines the `gnn+cnn` configuration as "what the image **and descriptor** views add"
+#: -- the descriptor MLP travels with that branch but is gated separately (05-MODELS section 5).
+BRANCH_PATHS: dict[str, tuple[str, ...]] = {
+    "gnn": ("gnn",),
+    "lstm": ("lstm",),
+    "cnn": ("cnn", "descriptors"),
+}
+
+#: The `dnn` ablation stands alone: an MLP on the same fingerprint and descriptors XGBoost sees.
+#: It is not a view to fuse, it is the control that isolates whether graph structure earns its
+#: place, so combining it with the fusion branches would answer no question.
+STANDALONE_BRANCHES = ("dnn",)
 
 
 class AdmetLitModule(L.LightningModule):
@@ -44,6 +61,23 @@ class AdmetLitModule(L.LightningModule):
         node_dim: int,
         edge_dim: int,
         branches: tuple[str, ...] = ("gnn",),
+        vocab_size: int = 0,
+        descriptor_dim: int = 0,
+        fingerprint_dim: int = 0,
+        lstm_layers: int = 2,
+        lstm_hidden: int = 256,
+        lstm_out: int = 256,
+        lstm_dropout: float = 0.3,
+        lstm_embedding: int = 128,
+        image_channels: int = 1,
+        image_out: int = 128,
+        descriptor_hidden: int = 128,
+        descriptor_out: int = 64,
+        dnn_out: int = 256,
+        trunk_hidden: int = 512,
+        trunk_out: int = 256,
+        trunk_dropout: float = 0.2,
+        gate_enabled: bool = True,
         gnn_layers: int = 5,
         gnn_hidden: int = 300,
         gnn_out: int = 256,
@@ -60,11 +94,17 @@ class AdmetLitModule(L.LightningModule):
         unknown = [branch for branch in branches if branch not in IMPLEMENTED_BRANCHES]
         if unknown:
             raise ValueError(
-                f"branch(es) {unknown} are not implemented yet; available: "
-                f"{list(IMPLEMENTED_BRANCHES)}. Phase 3 is GNN-only."
+                f"branch(es) {unknown} are not implemented; available: {list(IMPLEMENTED_BRANCHES)}"
             )
         if not branches:
             raise ValueError("at least one branch is required")
+
+        standalone = [branch for branch in branches if branch in STANDALONE_BRANCHES]
+        if standalone and len(branches) > 1:
+            raise ValueError(
+                f"branch(es) {standalone} cannot be combined with others: it is a standalone "
+                f"control, not a view to fuse. Got {list(branches)}."
+            )
 
         # Recorded in the checkpoint and in MLflow, so a run can be rebuilt from its own record.
         self.save_hyperparameters()
@@ -74,17 +114,99 @@ class AdmetLitModule(L.LightningModule):
         self.metric = metric
         self.branches = tuple(branches)
 
-        self.gnn = GINEEncoder(
-            node_dim=node_dim,
-            edge_dim=edge_dim,
-            layers=gnn_layers,
-            hidden=gnn_hidden,
-            out_dim=gnn_out,
-            dropout=gnn_dropout,
-        )
+        # Paths, in canonical order, that the requested branches expand to.
+        requested: list[str] = []
+        for branch in self.branches:
+            for path in BRANCH_PATHS.get(branch, ()):
+                if path not in requested:
+                    requested.append(path)
+        self.paths: tuple[str, ...] = tuple(path for path in PATHS if path in requested)
+
+        # Only the encoders the configuration asks for are built. An unused branch would otherwise
+        # contribute parameters to the optimiser and to the reported parameter count, which would
+        # make the ablation's "what does this branch cost" column wrong.
+        self.gnn: GINEEncoder | None = None
+        self.sequence: SequenceEncoder | None = None
+        self.image: ImageEncoder | None = None
+        self.descriptor: DescriptorEncoder | None = None
+        self.dnn: FingerprintMLP | None = None
+        self.fusion: GatedFusion | None = None
+
+        if "dnn" in self.branches:
+            if fingerprint_dim < 1 or descriptor_dim < 1:
+                raise ValueError(
+                    "the dnn branch needs fingerprint_dim and descriptor_dim; the data module "
+                    "supplies both from the featurised layer"
+                )
+            self.dnn = FingerprintMLP(
+                in_dim=fingerprint_dim + descriptor_dim, out_dim=dnn_out, dropout=trunk_dropout
+            )
+            embedding_dim = dnn_out
+        else:
+            dims: dict[str, int] = {}
+            if "gnn" in self.paths:
+                self.gnn = GINEEncoder(
+                    node_dim=node_dim,
+                    edge_dim=edge_dim,
+                    layers=gnn_layers,
+                    hidden=gnn_hidden,
+                    out_dim=gnn_out,
+                    dropout=gnn_dropout,
+                )
+                dims["gnn"] = gnn_out
+            if "lstm" in self.paths:
+                if vocab_size < 1:
+                    raise ValueError(
+                        "the lstm branch needs vocab_size; it comes from the fold's vocabulary, "
+                        "which is fitted on the train split only"
+                    )
+                self.sequence = SequenceEncoder(
+                    vocab_size=vocab_size,
+                    layers=lstm_layers,
+                    hidden=lstm_hidden,
+                    out_dim=lstm_out,
+                    dropout=lstm_dropout,
+                    embedding_dim=lstm_embedding,
+                )
+                dims["lstm"] = lstm_out
+            if "cnn" in self.paths:
+                self.image = ImageEncoder(
+                    in_channels=image_channels, out_dim=image_out, dropout=trunk_dropout
+                )
+                dims["cnn"] = image_out
+            if "descriptors" in self.paths:
+                if descriptor_dim < 1:
+                    raise ValueError("the descriptor path needs descriptor_dim")
+                self.descriptor = DescriptorEncoder(
+                    in_dim=descriptor_dim,
+                    hidden=descriptor_hidden,
+                    out_dim=descriptor_out,
+                    dropout=trunk_dropout,
+                )
+                dims["descriptors"] = descriptor_out
+
+            if len(dims) > 1:
+                self.fusion = GatedFusion(
+                    dims=dims,
+                    trunk_hidden=trunk_hidden,
+                    out_dim=trunk_out,
+                    dropout=trunk_dropout,
+                    gate_enabled=gate_enabled,
+                )
+                embedding_dim = trunk_out
+            else:
+                # A single path goes straight to the head. There is nothing for a gate to weigh
+                # between, and adding the trunk would change what "the gnn configuration" means
+                # relative to the phase-3 results already recorded under that name.
+                embedding_dim = next(iter(dims.values()))
+
         self.head = EndpointHead(
-            in_dim=gnn_out, task=task, hidden=head_hidden, dropout=head_dropout
+            in_dim=embedding_dim, task=task, hidden=head_hidden, dropout=head_dropout
         )
+
+        #: Averaged per endpoint into `results/gates.parquet` (06-EVALUATION section 5).
+        self._gate_buffer: list[torch.Tensor] = []
+        self.test_gates: dict[str, float] = {}
 
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
@@ -100,24 +222,55 @@ class AdmetLitModule(L.LightningModule):
         self._test_buffer: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         self.test_metrics: dict[str, float] = {}
 
+    def encode(self, batch: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Run the configured branches. Returns the trunk embedding and the gates, if gated."""
+        if self.dnn is not None:
+            fingerprint = batch.fingerprint.reshape(batch.num_graphs, -1)
+            features = torch.cat([fingerprint, batch.descriptors], dim=-1)
+            return self.dnn(features), None
+
+        encoded: dict[str, torch.Tensor] = {}
+        if self.gnn is not None:
+            encoded["gnn"] = self.gnn(batch)
+        if self.sequence is not None:
+            encoded["lstm"] = self.sequence(batch.token_ids, batch.token_mask)
+        if self.image is not None:
+            if not hasattr(batch, "image"):
+                raise ValueError(
+                    "the cnn branch needs rendered depictions, and this dataset was prepared "
+                    "without them. Run `admet data prepare` with featuriser.image.enabled=true."
+                )
+            encoded["cnn"] = self.image(batch.image)
+        if self.descriptor is not None:
+            encoded["descriptors"] = self.descriptor(batch.descriptors)
+
+        if self.fusion is not None:
+            fused = self.fusion(encoded)
+            return fused.embedding, fused.gates
+        return next(iter(encoded.values())), None
+
     def forward(self, batch: Any) -> torch.Tensor:
-        output: torch.Tensor = self.head(self.gnn(batch))
+        embedding, _ = self.encode(batch)
+        output: torch.Tensor = self.head(embedding)
         return output
 
-    def _step(self, batch: Any) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        prediction = self(batch)
+    def _step(
+        self, batch: Any
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        embedding, gates = self.encode(batch)
+        prediction = self.head(embedding)
         target = batch.y.to(prediction.dtype)
         mask = batch.label_mask
         loss = masked_loss(prediction, target, mask, task=self.task)
-        return loss, prediction, target, mask
+        return loss, prediction, target, mask, gates
 
     def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # noqa: ARG002
-        loss, _, _, _ = self._step(batch)
+        loss, _, _, _, _ = self._step(batch)
         self.log("train/loss", loss, batch_size=batch.num_graphs, prog_bar=True)
         return loss
 
     def validation_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # noqa: ARG002
-        loss, prediction, target, mask = self._step(batch)
+        loss, prediction, target, mask, _ = self._step(batch)
         self.log("val/loss", loss, batch_size=batch.num_graphs, prog_bar=True)
         self._val_buffer.append((prediction.detach(), target.detach(), mask.detach()))
         return loss
@@ -128,8 +281,10 @@ class AdmetLitModule(L.LightningModule):
         Accumulates only. Nothing is logged from here, so there is no test value for a callback to
         monitor even if one were misconfigured to try.
         """
-        loss, prediction, target, mask = self._step(batch)
+        loss, prediction, target, mask, gates = self._step(batch)
         self._test_buffer.append((prediction.detach(), target.detach(), mask.detach()))
+        if gates is not None:
+            self._gate_buffer.append(gates.detach())
         return loss
 
     def _drain(
@@ -179,6 +334,14 @@ class AdmetLitModule(L.LightningModule):
         if len(y_true) == 0:
             return
         self.test_metrics = {self.metric: float(score(y_true, y_pred, metric=self.metric))}
+
+        if self._gate_buffer and self.fusion is not None:
+            averaged = torch.cat(self._gate_buffer).float().mean(dim=0)
+            self.test_gates = {
+                name: float(value)
+                for name, value in zip(self.fusion.gate_names(), averaged.tolist(), strict=True)
+            }
+            self._gate_buffer.clear()
         logger.info(
             "%s test %s=%.4f on %d labelled molecules",
             self.dataset,

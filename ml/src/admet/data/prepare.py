@@ -46,6 +46,7 @@ from admet.featurisers.descriptors import (
 )
 from admet.featurisers.fingerprint import featurise_fingerprint
 from admet.featurisers.graph import featurise_graph, graph_to_dict
+from admet.featurisers.image import featurise_image, image_shape
 from admet.featurisers.tokens import encode, tokenise, would_truncate
 from admet.featurisers.vocab import build_vocab, save_vocab
 
@@ -136,6 +137,21 @@ def _featurise_molecules(
     return graphs, fingerprints, descriptors, token_lists
 
 
+def _render_images(smiles: list[str], *, featuriser_cfg: Any) -> npt.NDArray[np.uint8]:
+    """Render every molecule to a greyscale depiction for the CNN branch (ADR-0014).
+
+    Kept out of `_featurise_molecules` and written as its own artefact deliberately. Rendering is
+    the slowest featuriser by an order of magnitude and the only one measured in gigabytes, so it
+    must be reusable and skippable on its own -- a dataset prepared before the CNN branch existed
+    should not have its graphs and fingerprints recomputed just to gain images.
+    """
+    channels, height, width = image_shape(_get(featuriser_cfg, "image", None))
+    images = np.zeros((len(smiles), channels, height, width), dtype=np.uint8)
+    for index, molecule in enumerate(smiles):
+        images[index] = featurise_image(molecule, size=height)
+    return images
+
+
 def _fp_shape(featuriser_cfg: Any) -> tuple[int, ...]:
     node = _get(featuriser_cfg, "fingerprint", None)
     shape = _get(node, "shape", (1, 32, 64)) if node is not None else (1, 32, 64)
@@ -219,6 +235,21 @@ def prepare_dataset(
         (out / "descriptor_names.json").write_text(
             json.dumps(list(descriptor_names()), indent=1), encoding="utf-8"
         )
+
+    # Images are gated on their own file, not on `cached`: see `_render_images`.
+    image_cfg = _get(featuriser_cfg, "image", None)
+    want_images = bool(_get(image_cfg, "enabled", True)) if image_cfg is not None else True
+    image_path = out / "images.npy"
+    images_cached = (
+        reuse_molecule_features
+        and image_path.is_file()
+        and len(np.load(image_path, mmap_mode="r")) == len(smiles)
+    )
+    if want_images and not images_cached:
+        logger.info("%s: rendering %d depictions for the CNN branch", dataset, len(smiles))
+        np.save(image_path, _render_images(smiles, featuriser_cfg=featuriser_cfg))
+    elif want_images:
+        logger.info("%s: reusing %d rendered depictions", dataset, len(smiles))
 
     # ---- fold-level artefacts, per seed ---------------------------------------------------
     train_val = cleaned[cleaned["split"] == "train_val"].reset_index(drop=True)
@@ -355,6 +386,12 @@ class Fold:
     token_mask: npt.NDArray[np.int64]
     y: npt.NDArray[np.float64]
     smiles: list[str]
+    images: npt.NDArray[np.uint8] | None = None
+    """Rendered depictions, or None when the dataset was prepared without them.
+
+    Optional rather than required so a GNN-only or XGBoost-only run needs no 4 GB of renders. A
+    model that asks for the CNN branch without them fails loudly in the data module instead.
+    """
 
     def __len__(self) -> int:
         return len(self.smiles)
@@ -393,6 +430,14 @@ def load_fold(
     token_ids = np.load(seed_dir / "token_ids.npy")
     token_mask = np.load(seed_dir / "token_mask.npy")
 
+    # Memory-mapped, then indexed: that materialises only this fold's rows rather than the whole
+    # render. For the largest endpoint the difference is ~450 MB against 660 MB per fold, and it
+    # keeps three folds of cyp2d6_veith comfortably inside RAM.
+    image_path = root / "images.npy"
+    images: npt.NDArray[np.uint8] | None = None
+    if image_path.is_file():
+        images = np.asarray(np.load(image_path, mmap_mode="r")[index], dtype=np.uint8)
+
     return Fold(
         dataset=dataset,
         split=split,
@@ -403,4 +448,5 @@ def load_fold(
         token_mask=token_mask[index],
         y=frame["y"].to_numpy()[index],
         smiles=[frame["smiles"].iloc[i] for i in index],
+        images=images,
     )

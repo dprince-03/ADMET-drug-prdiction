@@ -86,3 +86,10 @@ num_workers: null
 # the pipeline will otherwise reuse features whose config no longer matches, so the stored
 # features carry a hash of this block and a mismatch is refused rather than silently ignored.
 overwrite: false
+
+# CNN branch input (05-MODELS section 4, ADR-0014). Rendering is the slowest featuriser and the
+# only one measured in gigabytes -- roughly 4 GB and 10 minutes across the 22 endpoints -- so it is
+# switchable without disturbing the other artefacts.
+image:
+  enabled: true
+  image_size: 224

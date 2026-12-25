@@ -1,0 +1,33 @@
+# The image CNN and descriptor MLP, without the graph view (05-MODELS §4).
+# Two gated paths, so this run already produces a two-column gate reading.
+
+name: cnn
+
+branches: [cnn]
+
+# ── Image CNN + descriptor MLP (05-MODELS §4, ADR-0014) ──────────────────────────
+# The `cnn` branch expands to TWO fusion paths: the rendered depiction and the descriptors, gated
+# separately so the heatmap can tell them apart (06-EVALUATION §5).
+# Requires `admet data prepare` to have run with featuriser.image.enabled=true.
+image_channels: 1
+image_out: 128
+descriptor_hidden: 128
+descriptor_out: 64
+
+# ── Fusion trunk (05-MODELS §5) ──────────────────────────────────────────────────
+trunk_hidden: 512
+trunk_out: 256
+trunk_dropout: 0.2
+
+# The gate is the project's interesting output, not an implementation detail. Set false for the
+# ungated concatenation ablation, which reports all-ones gates so gates.parquet keeps its shape.
+gate_enabled: true
+
+# ── Prediction head ──────────────────────────────────────────────────────────────
+head_hidden: 128
+head_dropout: 0.1
+
+# ── Optimisation (05-MODELS §7) ──────────────────────────────────────────────────
+learning_rate: 1.0e-3
+weight_decay: 1.0e-5
+scheduler_patience: 10

@@ -246,7 +246,12 @@ def test_label_mask_marks_absent_labels() -> None:
 
 
 def test_unimplemented_branch_is_rejected_not_ignored() -> None:
-    """Asking for a phase 4 branch now must fail, not quietly train a smaller model."""
+    """A branch this module cannot build must fail, not quietly train a smaller model.
+
+    `sequence` is a good probe: it is what the branch was called in the phase 3 plan, and the
+    implementation named it `lstm`. A config written against the old name must fail loudly rather
+    than drop the branch and report the result as a fusion run.
+    """
     with pytest.raises(ValueError, match="not implemented"):
         AdmetLitModule(
             dataset="caco2_wang",
@@ -256,7 +261,7 @@ def test_unimplemented_branch_is_rejected_not_ignored() -> None:
             edge_dim=edge_feature_dim(),
             branches=("gnn", "sequence"),
         )
-    assert IMPLEMENTED_BRANCHES == ("gnn",), "update this test when phase 4 lands"
+    assert IMPLEMENTED_BRANCHES == ("gnn", "lstm", "cnn", "dnn")
 
 
 def test_empty_branch_list_is_rejected() -> None:

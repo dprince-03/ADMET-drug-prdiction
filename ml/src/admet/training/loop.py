@@ -14,7 +14,9 @@ would report the last epoch, not the selected model, and would make early stoppi
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +49,10 @@ class TrainResult:
     branches: str
     git_sha: str
     params: int
+    regime: str = field(default="scratch")
+    """`scratch` or `stage1` -- the second axis of the ablation grid (06-EVALUATION section 4a)."""
+    gates: str = field(default="{}")
+    """Mean test-set gate value per path, as JSON. Empty for a single-path configuration."""
     config: str = field(default="{}")
 
 
@@ -101,7 +107,10 @@ def train_one(
 
     trainer_cfg = dict(trainer_config or {})
     model_cfg = dict(model_config or {})
-    model_cfg.pop("name", None)
+    # The config's own name, kept rather than discarded: it labels the row in
+    # ablation.parquet and the MLflow run. Hardcoding "gnn" here would mislabel every cell of
+    # the 1,320-run grid as the GNN configuration.
+    model_name = str(model_cfg.pop("name", "gnn"))
 
     seed_everything(seed, deterministic=bool(trainer_cfg.get("deterministic", True)))
 
@@ -124,6 +133,9 @@ def train_one(
         # with the featurised layer trains happily and reports wrong numbers.
         node_dim=node_feature_dim(),
         edge_dim=edge_feature_dim(),
+        vocab_size=data.vocab_size,
+        descriptor_dim=data.descriptor_dim,
+        fingerprint_dim=data.fingerprint_dim,
         # Fitted on the train fold inside the data module, carried here so the module can report
         # metrics in the endpoint's own units.
         target_mean=data.target_scaler.mean,
@@ -147,7 +159,9 @@ def train_one(
     checkpoint: ModelCheckpoint | None = None
     if trainer_cfg.get("checkpoint", True):
         checkpoint = ModelCheckpoint(
-            dirpath=str(checkpoint_dir) if checkpoint_dir else None,
+            # Per model config, so the six ablation configurations cannot collide with one
+            # another's checkpoints -- which is what produced the `-v1` suffixes above.
+            dirpath=str(Path(checkpoint_dir) / model_name) if checkpoint_dir else None,
             monitor=monitor,
             mode=mode,
             save_top_k=int(trainer_cfg.get("save_top_k", 1)),
@@ -163,7 +177,12 @@ def train_one(
             experiment_name=experiment,
             tracking_uri=tracking_uri,
             run_name=f"{dataset}-seed{seed}",
-            tags={"dataset": dataset, "seed": str(seed), "git_sha": git_sha(), "model": "gnn"},
+            tags={
+                "dataset": dataset,
+                "seed": str(seed),
+                "git_sha": git_sha(),
+                "model": model_name,
+            },
         )
 
     trainer = L.Trainer(
@@ -187,7 +206,11 @@ def train_one(
     best_path = ""
     if checkpoint is not None and checkpoint.best_model_path:
         best_path = checkpoint.best_model_path
-        best_epoch = int(Path(best_path).stem.split("epoch=")[-1]) if "epoch=" in best_path else -1
+        # Parsed with a digit match, not a bare split: Lightning appends `-v1`, `-v2` ... when a
+        # checkpoint filename already exists, so the stem can end `epoch=022-v1` and int() on that
+        # raises mid-sweep. It aborted a 110-run GNN sweep after 6 runs.
+        matched = re.search(r"epoch=(\d+)", Path(best_path).stem)
+        best_epoch = int(matched.group(1)) if matched else -1
 
     # Test the SELECTED model, not whatever fit() left in memory. `ckpt_path="best"` reloads the
     # best-validation checkpoint; without it early stopping would be decorative and the reported
@@ -212,10 +235,13 @@ def train_one(
         n_test=data.size("test"),
         epochs_run=int(trainer.current_epoch),
         best_epoch=best_epoch,
-        model="gnn",
+        model=model_name,
         branches=",".join(module.branches),
         git_sha=git_sha(),
         params=sum(p.numel() for p in module.parameters()),
+        # Averaged over the test set by the module. This is the project's interesting
+        # output: which representation each ADMET property actually depends on.
+        gates=json.dumps(module.test_gates),
         config=repr(dict(sorted(model_cfg.items()))),
     )
 
@@ -225,22 +251,40 @@ def result_to_row(result: TrainResult) -> dict[str, Any]:
     return dict(vars(result))
 
 
+#: What makes a row unique. `model` and `regime` are part of the key, not just labels: without
+#: them, writing the `gnn+lstm` configuration into ablation.parquet would delete the `gnn` rows it
+#: is meant to be compared against, and the grid would silently hold only its last configuration.
+IDENTITY_COLUMNS = ("dataset", "seed", "model", "regime")
+
+
 def write_results(rows: list[dict[str, Any]], path: Path) -> None:
-    """Merge into the existing record, newest answer per (dataset, seed) winning."""
+    """Merge into the existing record, the newest answer per identity winning."""
     path.parent.mkdir(parents=True, exist_ok=True)
     frame = pd.DataFrame(rows)
     if path.exists():
         frame = pd.concat([pd.read_parquet(path), frame], ignore_index=True)
-    frame = frame.drop_duplicates(subset=["dataset", "seed"], keep="last").reset_index(drop=True)
+    # Older records predate `regime`; concat fills them with NaN, which would make every old row
+    # its own identity. Filling restores the value they were actually produced under.
+    for column in ("model", "regime"):
+        if column in frame.columns:
+            frame[column] = frame[column].fillna("scratch" if column == "regime" else "gnn")
+    key = [column for column in IDENTITY_COLUMNS if column in frame.columns]
+    frame = frame.drop_duplicates(subset=key, keep="last").reset_index(drop=True)
     frame.to_parquet(path, index=False)
-    logger.info("wrote %d row(s) to %s", len(rows), path)
+    logger.info("wrote %d row(s) to %s (key: %s)", len(rows), path, ", ".join(key))
 
 
 def summarise(path: Path) -> pd.DataFrame:
     """Mean and standard deviation across seeds, per endpoint."""
     frame = pd.read_parquet(path)
+    by = ["dataset", "metric"]
+    # Grouped by configuration too, when the record holds more than one, so an ablation file does
+    # not average the GNN and the full fusion into a single meaningless mean.
+    for column in ("model", "regime"):
+        if column in frame.columns and not (frame[column] == frame[column].iloc[0]).all():
+            by.append(column)
     grouped = (
-        frame.groupby(["dataset", "metric"])["test_score"]
+        frame.groupby(by)["test_score"]
         .agg(["mean", "std", "count"])
         .reset_index()
         .rename(columns={"count": "seeds"})

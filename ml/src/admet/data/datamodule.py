@@ -13,8 +13,10 @@ molecule is at position *i*.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import lightning as L
@@ -79,6 +81,10 @@ class TargetScaler:
 def fold_to_graphs(fold: Fold, *, scaler: TargetScaler | None = None) -> list[Data]:
     """One `Data` per molecule, carrying every branch's view of it plus its label.
 
+    The views are the graph itself, `token_ids`/`token_mask` for the sequence branch, `image` for
+    the CNN branch (absent when the dataset was prepared without renders), and `fingerprint` and
+    `descriptors` for the tabular paths.
+
     The label is stored as `y` with shape `[1, 1]` rather than `[1]`: PyG concatenates along dim 0
     when batching, so `[1, 1]` gives `[B, 1]`, which is the shape the heads and `masked_loss`
     expect. A bare `[1]` would batch to `[B]` and broadcast against `[B, 1]` predictions to produce
@@ -98,6 +104,10 @@ def fold_to_graphs(fold: Fold, *, scaler: TargetScaler | None = None) -> list[Da
         data.token_mask = torch.as_tensor(fold.token_mask[i], dtype=torch.long).unsqueeze(0)
         data.fingerprint = torch.as_tensor(fold.fingerprints[i], dtype=torch.float32).unsqueeze(0)
         data.descriptors = torch.as_tensor(fold.descriptors[i], dtype=torch.float32).unsqueeze(0)
+        if fold.images is not None:
+            # Kept as uint8 all the way to the encoder, which scales it. Converting to float32
+            # here would quadruple what a batch holds in memory for no gain.
+            data.image = torch.as_tensor(fold.images[i], dtype=torch.uint8).unsqueeze(0)
         graphs.append(data)
     return graphs
 
@@ -120,6 +130,10 @@ class AdmetDataModule(L.LightningDataModule):
         super().__init__()
         self.task = task
         self.dataset = dataset
+        self.descriptor_dim: int = 0
+        self.fingerprint_dim: int = 0
+        self.vocab_size: int = 0
+        self.has_images: bool = False
         self.featurised_dir = featurised_dir
         self.processed_dir = processed_dir
         self.seed = seed
@@ -150,6 +164,21 @@ class AdmetDataModule(L.LightningDataModule):
         # Fitting on all three, or on train_val before the split, is the most common silent leak
         # in this field -- it hands the model the test fold's mean.
         self.target_scaler = TargetScaler.fit(folds["train"].y, task=self.task)
+
+        # Widths the model must match, read from the featurised layer rather than a config
+        # literal. A hand-copied width that disagrees with what is on disk trains happily and
+        # reports wrong numbers.
+        train = folds["train"]
+        self.descriptor_dim = int(train.descriptors.shape[-1])
+        self.fingerprint_dim = int(np.prod(train.fingerprints.shape[1:]))
+        self.has_images = train.images is not None
+        # Read from the vocabulary file the fold was encoded with, not inferred from the ids
+        # present. `max(id) + 1` would undersize the embedding whenever the train fold happens not
+        # to use the highest-id token, and the first validation molecule that did use it would
+        # index past the embedding and abort the run. The vocabulary is already fitted on the
+        # train split only (05-MODELS section 3), so reading it keeps that guarantee.
+        vocab_path = Path(self.featurised_dir) / self.dataset / f"seed{self.seed}" / "vocab.json"
+        self.vocab_size = len(json.loads(vocab_path.read_text(encoding="utf-8")))
 
         for split, fold in folds.items():
             self._folds[split] = fold_to_graphs(fold, scaler=self.target_scaler)

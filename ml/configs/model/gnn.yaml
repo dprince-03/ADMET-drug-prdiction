@@ -4,9 +4,10 @@
 
 name: gnn
 
-# Which branches are active. Phase 3 is GNN-only; `sequence` and `cnn` arrive in phase 4 and are
-# REJECTED at construction rather than ignored, so asking for one now fails loudly instead of
-# quietly training a smaller model than the config describes.
+# Which branches are active. A branch this module cannot build is REJECTED at construction
+# rather than ignored, so asking for one fails loudly instead of quietly training a smaller model
+# than the config describes. Available: gnn, lstm, cnn, dnn.
+# This is the `gnn` cell of the ablation grid (06-EVALUATION §4a): the graph view alone.
 branches: [gnn]
 
 # ── GINE encoder (05-MODELS §2) ──────────────────────────────────────────────────
