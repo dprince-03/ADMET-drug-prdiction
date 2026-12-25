@@ -1,0 +1,120 @@
+# Published TDC ADMET leaderboard results, for the phase 2 comparison table.
+#
+# PROVENANCE: read from https://tdcommons.ai/benchmark/admet_group/<slug>/ on 2026-12-25, one page
+# per benchmark. These are other people's reported numbers, transcribed, not reproduced by us.
+# They are reference data for a comparison, never a target to tune towards -- the test set is
+# touched once per seed per endpoint (CLAUDE.md §5) and a number that moved because it was compared
+# with this file would be worthless.
+#
+# `top` is the rank-1 entry. `same_class` is the most comparable published entry to an XGBoost on
+# fingerprints plus descriptors, which is what this project's control is.
+#
+# A caveat that matters for reading the comparison: the leaderboard does not publish a clean
+# "fingerprint + gradient-boosted tree" row. The nearest consistently-present entries are
+# `RDKit2D + MLP (DeepPurpose)` and `Morgan + MLP (DeepPurpose)` -- which are MLPs on descriptors,
+# not trees -- so `same_class` is an approximation and is labelled with what it actually is. Where
+# a genuinely tree-named entry exists (XG Boost, Gradient Boost, Random Forest, RFStacker, LGBM) it
+# is preferred and named as such. `MapLight` appears high on many boards but its model class is not
+# stated on the page, so it is recorded separately rather than counted as our class.
+#
+# Four pages carry a footnote whose direction contradicts their own metric and row ordering
+# (11 CYP2D6_Veith, 12 CYP3A4_Veith, 17 Clearance_Hepatocyte_AZ say "lower is better" for AUPRC or
+# Spearman; 19 LD50_Zhu says "higher is better" for MAE). The metric and the sort order are taken
+# as authoritative, the footnotes as errors on their side.
+
+retrieved: "2026-12-25"
+source: "https://tdcommons.ai/benchmark/admet_group/overview/"
+
+benchmarks:
+  caco2_wang:
+    metric: mae
+    top: {method: CaliciBoost, score: 0.256, std: 0.006}
+    same_class: {method: XG Boost, score: 0.274, std: 0.004, rank: 2, is_tree: true}
+  hia_hou:
+    metric: roc-auc
+    top: {method: MiniMol, score: 0.993, std: 0.005}
+    same_class: {method: RFStacker, score: 0.988, std: 0.002, rank: 4, is_tree: true}
+  pgp_broccatelli:
+    metric: roc-auc
+    top: {method: MapLight + GNN, score: 0.938, std: 0.002}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.918, std: 0.007, is_tree: false}
+  bioavailability_ma:
+    metric: roc-auc
+    top: {method: MiniMol, score: 0.942, std: 0.002}
+    # `Basic ML` at 0.818 is the closest thing to an untuned conventional model on this board.
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.918, std: 0.007, is_tree: false}
+  lipophilicity_astrazeneca:
+    metric: mae
+    top: {method: MiniMol, score: 0.456, std: 0.008}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.574, std: 0.017, is_tree: false}
+  solubility_aqsoldb:
+    metric: mae
+    top: {method: MiniMol, score: 0.741, std: 0.013}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.827, std: 0.047, is_tree: false}
+  bbb_martins:
+    metric: roc-auc
+    top: {method: MiniMol, score: 0.924, std: 0.003}
+    same_class:
+      {method: Lantern RADR Random Forest, score: 0.908, std: 0.002, rank: 8, is_tree: true}
+  ppbr_az:
+    metric: mae
+    top: {method: Gradient Boost, score: 7.440, std: 0.024}
+    same_class: {method: Gradient Boost, score: 7.440, std: 0.024, rank: 1, is_tree: true}
+  vdss_lombardo:
+    metric: spearman
+    top: {method: MapLight + GNN, score: 0.713, std: 0.007}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.561, std: 0.025, is_tree: false}
+  cyp2c9_veith:
+    metric: pr-auc
+    top: {method: MapLight + GNN, score: 0.859, std: 0.001}
+    same_class:
+      {method: "ColorRefinement + Weighted Ensemble LGBM", score: 0.767, std: 0.003, rank: 9,
+       is_tree: true}
+  cyp2d6_veith:
+    metric: pr-auc
+    top: {method: MapLight + GNN, score: 0.790, std: 0.001}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.616, std: 0.007, is_tree: false}
+  cyp3a4_veith:
+    metric: pr-auc
+    top: {method: MapLight + GNN, score: 0.916, std: 0.000}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.829, std: 0.007, is_tree: false}
+  cyp2c9_substrate_carbonmangels:
+    metric: pr-auc
+    top: {method: MiniMol, score: 0.474, std: 0.025}
+    same_class: {method: Random Forest, score: 0.437, std: 0.022, rank: 4, is_tree: true}
+  cyp2d6_substrate_carbonmangels:
+    metric: pr-auc
+    top: {method: ContextPred, score: 0.736, std: 0.024}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.677, std: 0.047, is_tree: false}
+  cyp3a4_substrate_carbonmangels:
+    metric: roc-auc
+    top: {method: CFA, score: 0.667, std: 0.019}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.639, std: 0.012, is_tree: false}
+  half_life_obach:
+    metric: spearman
+    top: {method: CFA, score: 0.576, std: 0.025}
+    same_class: {method: "Morgan + MLP (DeepPurpose)", score: 0.329, std: 0.083, is_tree: false}
+  clearance_hepatocyte_az:
+    metric: spearman
+    top: {method: CFA, score: 0.536, std: 0.020}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.382, std: 0.007, is_tree: false}
+  clearance_microsome_az:
+    metric: spearman
+    top: {method: MapLight + GNN, score: 0.630, std: 0.010}
+    same_class: {method: RFStacker, score: 0.625, std: 0.002, rank: 5, is_tree: true}
+  ld50_zhu:
+    metric: mae
+    top: {method: "BaseBoosting KyQVZ6b2", score: 0.552, std: 0.009}
+    same_class: {method: "MACCS keys + autoML", score: 0.588, std: 0.005, rank: 4, is_tree: false}
+  herg:
+    metric: roc-auc
+    top: {method: MapLight + GNN, score: 0.880, std: 0.002}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.841, std: 0.020, is_tree: false}
+  ames:
+    metric: roc-auc
+    top: {method: ZairaChem, score: 0.871, std: 0.002}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.823, std: 0.011, is_tree: false}
+  dili:
+    metric: roc-auc
+    top: {method: MiniMol, score: 0.956, std: 0.006}
+    same_class: {method: "RDKit2D + MLP (DeepPurpose)", score: 0.875, std: 0.019, is_tree: false}

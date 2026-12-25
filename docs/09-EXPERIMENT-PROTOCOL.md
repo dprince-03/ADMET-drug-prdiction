@@ -90,8 +90,19 @@ L.seed_everything(seed, workers=True)
 torch.use_deterministic_algorithms(True, warn_only=True)
 ```
 
-Seeds `[0, 1, 2, 3, 4]` for every reported result. The seed controls the scaffold split of
+Seeds `[0, 1, 2, 3, 4]` for every reported result. The seed controls the train/validation split of
 `train_val`, weight initialisation, dropout and dataloader shuffling.
+
+The validation split is **TDC's own**, via `group.get_train_valid_split(seed=..., benchmark=...)`,
+not a split carved locally. An earlier draft of this document specified a local Bemis-Murcko
+scaffold split holding out 0.1; that was a protocol deviation and was corrected in phase 2. TDC
+targets a 0.125 hold-out and applies the split method each benchmark declares for itself, and the
+realised fraction is uneven because scaffold splitting assigns whole groups -- `caco2_wang` lands on
+0.125, `solubility_aqsoldb` on 0.220. The unevenness is reproduced rather than corrected: a locally
+carved split that hit 0.125 on every endpoint would be a different protocol from the one the
+published numbers were produced under (CLAUDE.md section 2). `scaffold_split` remains in
+`admet.data.splits` as a fallback for datasets outside the benchmark group; it is not used for the
+22.
 
 ## 4. Tracking
 

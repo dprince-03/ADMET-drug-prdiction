@@ -11,6 +11,7 @@ train and test for any of the 22 datasets.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import pandas as pd
 
@@ -102,3 +103,66 @@ def scaffold_overlap(left: pd.DataFrame, right: pd.DataFrame) -> set[str]:
     if "scaffold" not in left.columns or "scaffold" not in right.columns:
         raise ValueError("both frames must carry a `scaffold` column")
     return set(left["scaffold"]) & set(right["scaffold"])
+
+
+def tdc_train_valid_split(
+    cleaned_train_val: pd.DataFrame,
+    *,
+    dataset: str,
+    seed: int,
+    raw_dir: Path,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Partition ``train_val`` using TDC's own per-seed split, as supplied.
+
+    This replaces :func:`scaffold_split` for anything that will be compared with the leaderboard.
+    TDC's ``get_train_valid_split`` targets a 0.125 hold-out, not the 0.1 this project's config
+    originally asked for, and applies the split method the benchmark declares for itself. The
+    realised fraction varies -- scaffold splitting assigns whole groups, so caco2_wang lands on
+    0.125 while solubility_aqsoldb lands on 0.220. That is TDC's unevenness and it is reproduced,
+    not corrected. Using
+    our own carve-out instead is exactly the substitution CLAUDE.md section 2 forbids "however
+    reasonable it seems" -- published numbers were produced against TDC's partition, and early
+    stopping and model selection both read the validation side.
+
+    Rows removed during cleaning simply do not appear. Every surviving row's ``smiles_raw`` is a
+    row TDC supplied, so each resolves to one side or the other; the function asserts this rather
+    than silently dropping an unresolved row into train.
+    """
+    if "smiles_raw" not in cleaned_train_val.columns:
+        raise ValueError("cleaned frame must carry `smiles_raw` to map onto TDC's split")
+
+    from tdc.benchmark_group import admet_group
+
+    group = admet_group(path=str(raw_dir))
+    tdc_train, tdc_valid = group.get_train_valid_split(seed=seed, benchmark=dataset)
+
+    valid_smiles = set(tdc_valid["Drug"])
+    train_smiles = set(tdc_train["Drug"])
+
+    unresolved = set(cleaned_train_val["smiles_raw"]) - (valid_smiles | train_smiles)
+    if unresolved:
+        raise ValueError(
+            f"{dataset} seed {seed}: {len(unresolved)} cleaned row(s) are in neither side of "
+            f"TDC's split, e.g. {sorted(unresolved)[:3]}. The cleaned frame and the raw CSV have "
+            f"diverged."
+        )
+
+    is_valid = cleaned_train_val["smiles_raw"].isin(valid_smiles)
+    validation = cleaned_train_val.loc[is_valid]
+    train = cleaned_train_val.loc[~is_valid]
+
+    if train.empty or validation.empty:
+        raise ValueError(
+            f"{dataset} seed {seed}: TDC's split produced an empty side "
+            f"(train={len(train)}, val={len(validation)})"
+        )
+
+    logger.info(
+        "%s seed %d: TDC split -> train=%d val=%d (%.1f%% validation)",
+        dataset,
+        seed,
+        len(train),
+        len(validation),
+        100 * len(validation) / len(cleaned_train_val),
+    )
+    return train.reset_index(drop=True), validation.reset_index(drop=True)

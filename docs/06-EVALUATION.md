@@ -83,6 +83,30 @@ A table placing the control and the best fusion configuration beside the publish
 each endpoint. The purpose is calibration, not competition — if the control is far off published
 numbers for its model class, the pipeline is broken.
 
+Generated, never hand-written:
+
+```bash
+admet eval leaderboard --results ../results/baseline.parquet
+```
+
+The published figures are transcribed once into `ml/configs/leaderboard.yaml`, with the retrieval
+date and source URL recorded beside them, and are reference data only — a result that moved because
+somebody compared it against that file would be worthless.
+
+Two things make the comparison looser than it looks, and both are recorded in the file rather than
+glossed:
+
+- The leaderboard publishes no clean "fingerprint + gradient-boosted tree" row. Where a genuinely
+  tree-based entry exists (`XG Boost`, `Gradient Boost`, `Random Forest`, `RFStacker`, an LGBM
+  ensemble) it is used and marked as such; elsewhere the nearest entry is an MLP on descriptors,
+  which is a different model class.
+- `MapLight` ranks high on most boards but states no model class on its page, so it is recorded
+  separately and not counted as ours.
+
+The gap is computed **direction-aware** — nine endpoints are scored by MAE, where larger is worse.
+A gap computed without consulting the metric's direction would report every MAE loss as a win, and
+the phase 2 gate would pass with a broken pipeline, which is the one thing it exists to catch.
+
 ## 7. Error analysis
 
 For the three endpoints where the fusion model performs worst:

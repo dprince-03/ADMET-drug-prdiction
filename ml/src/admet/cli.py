@@ -92,7 +92,11 @@ def data_prepare(
     dataset: str = typer.Option(
         "all", "--dataset", help="One endpoint name, or 'all' for every processed endpoint."
     ),
-    seed: int = typer.Option(0, "--seed", help="Controls the validation carve-out only."),
+    seeds: str = typer.Option(
+        "0",
+        "--seeds",
+        help="Comma-separated seeds, e.g. 0,1,2,3,4. Affects the validation split only.",
+    ),
     raw_dir: Path = typer.Option(Path("../data/raw"), help="The immutable raw layer."),
     processed_dir: Path = typer.Option(Path("../data/processed")),
     featurised_dir: Path = typer.Option(Path("../data/featurised")),
@@ -112,13 +116,22 @@ def data_prepare(
     names = _endpoint_names(configs) if dataset == "all" else [dataset]
     tasks = _endpoint_tasks(configs)
 
+    seed_list = [int(s) for s in seeds.split(",") if s.strip()]
+    if not seed_list:
+        raise typer.BadParameter("--seeds needs at least one seed")
+
     # Start from a fresh drop log: appending across runs would double-count every drop and make
     # the per-dataset arithmetic stop reconciling, which is the one thing the gate checks.
     if drop_log.exists() and dataset == "all":
         drop_log.unlink()
 
+    # Cleaning is seed-independent, so only the first seed writes the drop log. Letting every seed
+    # write it would record each drop five times over for a five-seed run and leave the gate
+    # reporting 4,365 drops where there are 873.
+    first_seed = seed_list[0]
+
     reports = []
-    for name in names:
+    for name, seed in ((n, s) for n in names for s in seed_list):
         report = prepare_dataset(
             name,
             raw_dir=raw_dir,
@@ -130,10 +143,12 @@ def data_prepare(
             task=tasks.get(name, "regression"),
             seed=seed,
             val_fraction=val_fraction,
+            write_drops=seed == first_seed,
         )
         reports.append(report)
         typer.echo(
-            f"{report.dataset:34s} {report.raw_rows:>6} raw -> {report.cleaned_rows:>6} cleaned "
+            f"{report.dataset:34s} s{seed} {report.raw_rows:>6} raw -> "
+            f"{report.cleaned_rows:>6} cleaned "
             f"({report.dropped:>3} dropped, {report.merged:>3} merged)  "
             f"train/val/test {report.train_rows}/{report.val_rows}/{report.test_rows}"
         )
@@ -175,9 +190,59 @@ def data_gate(
 
 # ── baseline ──────────────────────────────────────────────────────────────────────
 @app.command("baseline")
-def baseline() -> None:
+def baseline(
+    dataset: str = typer.Option("all", "--dataset", help="One endpoint name, or 'all'."),
+    seeds: str = typer.Option("0,1,2,3,4", "--seeds", help="Comma-separated seeds."),
+    trials: int = typer.Option(
+        0, "--trials", help="Optuna trials per (endpoint, seed), against validation only. 0 = none."
+    ),
+    featurised_dir: Path = typer.Option(Path("../data/featurised")),
+    processed_dir: Path = typer.Option(Path("../data/processed")),
+    results: Path = typer.Option(
+        Path("results/baseline.parquet"),
+        help="Committed record of the run (R-5). `results/` lives inside ml/, unlike data/.",
+    ),
+) -> None:
     """XGBoost on ECFP4 + descriptors, across all 22 endpoints. Built BEFORE any neural code."""
-    raise NotImplementedError
+    _configure_logging()
+    import yaml
+
+    from admet.baselines.xgb import result_to_row, summarise, train_baseline, write_results
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    names = _endpoint_names(configs) if dataset == "all" else [dataset]
+    seed_list = [int(s) for s in seeds.split(",") if s.strip()]
+
+    meta = {
+        path.stem: yaml.safe_load(path.read_text()) for path in (configs / "data").glob("*.yaml")
+    }
+
+    for name in names:
+        # Written once per endpoint rather than once at the end. A tuned sweep over 22 endpoints is
+        # hours of compute, and `write_results` merges into any existing file (deduplicating on
+        # dataset+seed, keeping the newest), so a crash at endpoint 20 costs one endpoint instead
+        # of the whole run, and the sweep can be resumed by rerunning it.
+        rows = []
+        for seed in seed_list:
+            entry = meta[name]
+            result = train_baseline(
+                name,
+                seed=seed,
+                task=entry["task"],
+                metric=entry["metric"],
+                featurised_dir=featurised_dir,
+                processed_dir=processed_dir,
+                n_trials=trials,
+            )
+            rows.append(result_to_row(result))
+            typer.echo(
+                f"{name:34s} s{seed}  {entry['metric']:>9s}  "
+                f"val {result.val_score:8.4f}   test {result.test_score:8.4f}"
+            )
+        write_results(rows, results)
+
+    typer.echo("")
+    typer.echo(summarise(results).to_string(index=False))
 
 
 # ── train ─────────────────────────────────────────────────────────────────────────
@@ -192,6 +257,29 @@ def train_model() -> None:
 def eval_ablation() -> None:
     """Run or resume the 550-run grid. A completed (dataset, config, seed) triple is skipped."""
     raise NotImplementedError
+
+
+@eval_app.command("leaderboard")
+def eval_leaderboard(
+    results: Path = typer.Option(Path("results/baseline.parquet")),
+    published: Path = typer.Option(Path("configs/leaderboard.yaml")),
+    tolerance: float = typer.Option(
+        0.15, "--tolerance", help="Allowed shortfall against the same-class published figure."
+    ),
+    out: Path = typer.Option(
+        Path("results/leaderboard_comparison.csv"), help="Where to write the joined table."
+    ),
+) -> None:
+    """Compare our results against the published TDC leaderboard. The phase 2 gate."""
+    _configure_logging()
+    from admet.eval.leaderboard import compare, format_comparison
+
+    frame = compare(results, published_path=published, tolerance=tolerance)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(out, index=False)
+    typer.echo(format_comparison(frame, tolerance=tolerance))
+    typer.echo("")
+    typer.echo(f"Wrote {out}")
 
 
 @eval_app.command("report")

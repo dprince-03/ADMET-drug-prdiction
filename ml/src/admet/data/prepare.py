@@ -36,7 +36,7 @@ from admet.data.clean import (
     summarise_drops,
     write_drop_log,
 )
-from admet.data.splits import scaffold_split
+from admet.data.splits import scaffold_split, tdc_train_valid_split
 from admet.featurisers.descriptors import (
     apply_scaler,
     descriptor_names,
@@ -154,8 +154,21 @@ def prepare_dataset(
     task: str = "regression",
     seed: int = 0,
     val_fraction: float = 0.1,
+    use_tdc_split: bool = True,
+    reuse_molecule_features: bool = True,
+    write_drops: bool = True,
 ) -> PrepareReport:
-    """Clean and featurise one endpoint end to end. Returns the reconciliation report."""
+    """Clean and featurise one endpoint end to end. Returns the reconciliation report.
+
+    ``use_tdc_split`` takes the train/validation partition from TDC's own ``get_train_valid_split``
+    rather than carving one locally; it is the default because anything compared with the
+    leaderboard must use the supplied split (CLAUDE.md section 2). ``val_fraction`` is then
+    ignored -- TDC holds out 0.125 and that is not ours to change.
+
+    ``reuse_molecule_features`` skips recomputing the seed-independent artefacts when they are
+    already on disk and the row count matches. Five seeds otherwise recompute ~200 descriptors for
+    every molecule five times over, for a result that is identical by construction.
+    """
     raw = load_raw(dataset, raw_dir)
     logger.info("%s: %d raw rows", dataset, len(raw))
 
@@ -172,7 +185,9 @@ def prepare_dataset(
     )
     drops.extend(cross_drops)
     assert_no_leakage(cleaned, dataset=dataset)
-    drop_hash = write_drop_log(drops, drop_log)
+    # Cleaning does not depend on the seed, so a multi-seed run writes the log once. Writing it
+    # per seed would multiply every drop by the number of seeds.
+    drop_hash = write_drop_log(drops, drop_log) if write_drops else ""
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     cleaned.to_parquet(processed_dir / f"{dataset}.parquet", index=False)
@@ -181,20 +196,39 @@ def prepare_dataset(
     out = featurised_dir / dataset
     out.mkdir(parents=True, exist_ok=True)
     smiles = cleaned["smiles"].tolist()
-    graphs, fingerprints, raw_descriptors, token_lists = _featurise_molecules(
-        smiles, featuriser_cfg=featuriser_cfg
+    cached = (
+        reuse_molecule_features
+        and (out / "graphs.pt").is_file()
+        and (out / "fingerprints.npy").is_file()
+        and (out / "descriptors_raw.npy").is_file()
+        and len(np.load(out / "fingerprints.npy", mmap_mode="r")) == len(smiles)
     )
-    torch.save(graphs, out / "graphs.pt")
-    np.save(out / "fingerprints.npy", fingerprints)
-    np.save(out / "descriptors_raw.npy", raw_descriptors)
-    (out / "descriptor_names.json").write_text(
-        json.dumps(list(descriptor_names()), indent=1), encoding="utf-8"
-    )
+    if cached:
+        logger.info("%s: reusing molecule-level features (%d rows)", dataset, len(smiles))
+        graphs = torch.load(out / "graphs.pt", weights_only=False)
+        fingerprints = np.load(out / "fingerprints.npy")
+        raw_descriptors = np.load(out / "descriptors_raw.npy")
+        token_lists = [tokenise(s) for s in smiles]
+    else:
+        graphs, fingerprints, raw_descriptors, token_lists = _featurise_molecules(
+            smiles, featuriser_cfg=featuriser_cfg
+        )
+        torch.save(graphs, out / "graphs.pt")
+        np.save(out / "fingerprints.npy", fingerprints)
+        np.save(out / "descriptors_raw.npy", raw_descriptors)
+        (out / "descriptor_names.json").write_text(
+            json.dumps(list(descriptor_names()), indent=1), encoding="utf-8"
+        )
 
     # ---- fold-level artefacts, per seed ---------------------------------------------------
     train_val = cleaned[cleaned["split"] == "train_val"].reset_index(drop=True)
     test = cleaned[cleaned["split"] == "test"].reset_index(drop=True)
-    train, validation = scaffold_split(train_val, val_fraction=val_fraction, seed=seed)
+    if use_tdc_split:
+        train, validation = tdc_train_valid_split(
+            train_val, dataset=dataset, seed=seed, raw_dir=raw_dir
+        )
+    else:
+        train, validation = scaffold_split(train_val, val_fraction=val_fraction, seed=seed)
 
     # Row positions in the molecule-level arrays, so the fold files are indices rather than
     # duplicated tensors. One copy of each graph on disk, whatever the seed.

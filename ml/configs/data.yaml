@@ -21,13 +21,22 @@ defaults:
 # exactly as given (CLAUDE.md §2). Only the validation carve-out from train_val varies by seed.
 seed: 0
 
-# How much of `train_val` is held out for validation. Early stopping, model selection, ablation
-# choice and hyperparameter tuning all happen against this split; the test set is touched once,
-# per seed, per endpoint, at the very end (CLAUDE.md §5).
-val_fraction: 0.1
-# Scaffold-based, so the validation split measures generalisation to unseen chemistry rather
-# than to unseen rows of the same chemical series.
-val_split: scaffold
+# The train/validation partition comes from TDC's own `get_train_valid_split`, used exactly as
+# supplied (CLAUDE.md §2). TDC *targets* a 0.125 hold-out and applies the split method each
+# benchmark declares for itself. The realised fraction is not 0.125 everywhere: scaffold splitting
+# assigns whole Bemis-Murcko groups, so a dataset with large groups overshoots -- caco2_wang lands
+# on 0.125, solubility_aqsoldb on 0.220. That unevenness is TDC's, and reproducing it is the point;
+# a locally carved split that hit 0.125 exactly on every endpoint would be a different protocol
+# from the one the published numbers were produced under. Early stopping, model selection, ablation
+# choice and hyperparameter tuning all read this split; the test set is touched once, per seed,
+# per endpoint, at the very end (CLAUDE.md §5).
+val_split: tdc
+
+# Fallback only, and NOT the protocol. `val_fraction` is read solely when `val_split: scaffold`
+# is selected, which applies to a dataset outside the benchmark group. For the 22 benchmarks it
+# is ignored -- an earlier version of this file set 0.1 here and carved the split locally, which
+# was a silent deviation from the 0.125 TDC actually uses.
+val_fraction: 0.125
 
 download:
   # TDC caches downloads here. Re-running is cheap and idempotent; the raw layer is never

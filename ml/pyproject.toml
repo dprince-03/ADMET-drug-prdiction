@@ -172,6 +172,7 @@ module = [
     "sklearn.*",
     "lightning.*",
     "joblib.*",
+    "scipy.*",
 ]
 ignore_missing_imports = true
 
