@@ -51,6 +51,7 @@ Feasibility is the half the 2024 project promised and never built; it has its ow
 | 20 | [CI](docs/20-CI.md) | Six path-filtered workflows and what each gates |
 | 21 | [Strategy](docs/21-STRATEGY.md) | Two-stage training, per-endpoint targets, where the room actually is |
 | 22 | [Baseline results](docs/22-BASELINE-RESULTS.md) | The XGBoost control across 22 endpoints, beside the published leaderboard |
+| 23 | [Model results](docs/23-MODEL-RESULTS.md) | Generated tables: GNN, DNN and fusion against the baseline |
 | — | [ADRs](docs/adr/) | Architecture decision records, with the reasoning |
 
 ---
