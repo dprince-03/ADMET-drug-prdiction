@@ -104,6 +104,41 @@ published numbers were produced under (CLAUDE.md section 2). `scaffold_split` re
 `admet.data.splits` as a fallback for datasets outside the benchmark group; it is not used for the
 22.
 
+## 3a. Target standardisation
+
+Regression targets are standardised with statistics fitted on the **train fold only**, applied to
+validation and test, and inverted before any metric is computed (CLAUDE.md section 6). Implemented
+as `admet.data.datamodule.TargetScaler`.
+
+This is not a nicety. The labels are not centred and their scales differ by orders of magnitude
+between endpoints:
+
+| Endpoint | Mean | Std | Range | MSE of predicting 0 |
+|---|---|---|---|---|
+| `caco2_wang` | -5.234 | 0.771 | [-7.76, -3.51] | 28 |
+| `ppbr_az` | 87.311 | 17.283 | [11.18, 99.95] | ~7,600 |
+| `solubility_aqsoldb` | -2.931 | 2.319 | [-13.17, 2.14] | ~14 |
+| `vdss_lombardo` | 4.120 | 22.529 | [0.01, 700.00] | ~524 |
+
+No single learning rate serves that. Measured on `caco2_wang`, the GNN scored **0.7222** test MAE
+without standardisation and **0.3124** with it — the first number is near the mean-predictor floor,
+because the network was spending its entire budget discovering that the labels sit near -5.2 rather
+than near 0. XGBoost is indifferent to target scale, which is why phase 2 never surfaced this.
+
+Two rules follow, both tested:
+
+- **Fitted on train only.** Fitting on all three folds, or on `train_val` before the split, hands
+  the model the test fold's mean. Nothing errors; the numbers merely come out slightly flattering.
+  `test_target_scaler_is_fitted_on_train_only` asserts the statistics match the train fold and
+  *do not* match the combined folds — the second half matters, or the first proves nothing.
+- **Inverted before scoring.** A validation MAE computed on standardised targets is in standard
+  deviations, not the endpoint's units. On `caco2_wang` (sigma 0.771) an error of 0.5 sigma would
+  print as `0.5` beside a published `0.274` and read as mediocre rather than broken.
+
+Classification targets are left alone: a 0/1 label is already on a sensible scale, and standardising
+it would break `binary_cross_entropy_with_logits`. `TargetScaler.fit` returns the identity for any
+classification task.
+
 ## 4. Tracking
 
 MLflow with a SQLite backend. No server to run, one file to back up.

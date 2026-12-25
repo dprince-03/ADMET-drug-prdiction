@@ -1,0 +1,40 @@
+# Lightning Trainer settings. Early stopping and checkpoint selection monitor VALIDATION only
+# (CLAUDE.md §5); the metric name they watch is built from the endpoint's own config, so an
+# endpoint scored by AUPRC is not selected on MAE.
+
+max_epochs: 100
+accelerator: auto
+devices: 1
+precision: 32
+
+# ── Early stopping ───────────────────────────────────────────────────────────────
+# Patience is in epochs and is longer than the scheduler's, so a plateau gets a reduced learning
+# rate before the run is given up on.
+early_stopping: true
+patience: 20
+min_delta: 0.0
+
+# ── Checkpointing ────────────────────────────────────────────────────────────────
+# The best validation checkpoint is what gets tested. Testing the LAST epoch instead would make
+# early stopping pointless and would report a model nobody selected.
+checkpoint: true
+save_top_k: 1
+
+# ── Determinism (R-1) ────────────────────────────────────────────────────────────
+# `warn_only` inside seed_everything: several PyG scatter ops have no deterministic kernel, and
+# raising would make the GNN untrainable. R-1's check is run-to-run equality of the reported
+# metric, which survives a non-deterministic scatter.
+deterministic: true
+
+# Keep at 0 unless profiling says otherwise. The featurised layer is already in memory after
+# setup(), so workers mostly add process-startup cost and make seeding harder to reason about.
+num_workers: 0
+batch_size: 64
+
+# Gradient clipping. Molecular graphs vary enormously in size and an occasional large batch of
+# large molecules produces a spike that undoes several epochs of progress.
+gradient_clip_val: 5.0
+
+# A quick shape-and-wiring check before a real run: two batches through train, val and test.
+# `admet train model --smoke` sets this.
+fast_dev_run: false

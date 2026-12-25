@@ -247,9 +247,77 @@ def baseline(
 
 # ── train ─────────────────────────────────────────────────────────────────────────
 @train_app.command("model")
-def train_model() -> None:
+def train_model(
+    dataset: str = typer.Option("all", "--dataset", help="One endpoint name, or 'all'."),
+    seeds: str = typer.Option("0,1,2,3,4", "--seeds", help="Comma-separated seeds."),
+    model: str = typer.Option("gnn", "--model", help="Config name under configs/model/."),
+    featurised_dir: Path = typer.Option(Path("../data/featurised")),
+    processed_dir: Path = typer.Option(Path("../data/processed")),
+    results: Path = typer.Option(Path("results/gnn.parquet")),
+    checkpoint_dir: Path = typer.Option(Path("artifacts/checkpoints")),
+    max_epochs: int = typer.Option(
+        0, "--max-epochs", help="Override the trainer config. 0 keeps it."
+    ),
+    track: bool = typer.Option(True, "--track/--no-track", help="Log to MLflow."),
+    smoke: bool = typer.Option(
+        False, "--smoke", help="Two batches through train/val/test. Shapes and wiring only."
+    ),
+) -> None:
     """Train one endpoint at one seed. Early stopping monitors validation, never test."""
-    raise NotImplementedError
+    _configure_logging()
+    import yaml
+
+    from admet.training.loop import result_to_row, summarise, train_one, write_results
+
+    configs = Path(__file__).resolve().parents[2] / "configs"
+    names = _endpoint_names(configs) if dataset == "all" else [dataset]
+    seed_list = [int(s) for s in seeds.split(",") if s.strip()]
+
+    model_cfg = yaml.safe_load((configs / "model" / f"{model}.yaml").read_text())
+    trainer_cfg = yaml.safe_load((configs / "trainer" / "default.yaml").read_text())
+    if max_epochs > 0:
+        trainer_cfg["max_epochs"] = max_epochs
+    if smoke:
+        trainer_cfg["fast_dev_run"] = True
+
+    tracking_uri = None
+    if track and not smoke:
+        tracking = yaml.safe_load((configs / "tracking" / "mlflow.yaml").read_text())
+        tracking_uri = tracking["uri"]
+
+    meta = {
+        path.stem: yaml.safe_load(path.read_text()) for path in (configs / "data").glob("*.yaml")
+    }
+
+    for name in names:
+        rows = []
+        for seed in seed_list:
+            entry = meta[name]
+            result = train_one(
+                name,
+                seed=seed,
+                task=entry["task"],
+                metric=entry["metric"],
+                featurised_dir=featurised_dir,
+                processed_dir=processed_dir,
+                model_config=model_cfg,
+                trainer_config=trainer_cfg,
+                tracking_uri=tracking_uri,
+                checkpoint_dir=checkpoint_dir / name / f"seed{seed}",
+            )
+            rows.append(result_to_row(result))
+            typer.echo(
+                f"{name:34s} s{seed}  {entry['metric']:>9s}  "
+                f"val {result.val_score:8.4f}   test {result.test_score:8.4f}   "
+                f"({result.epochs_run} epochs)"
+            )
+        if not smoke:
+            # Written per endpoint, so a crash late in a long sweep costs one endpoint.
+            write_results(rows, results)
+
+    if not smoke:
+        typer.echo("")
+        typer.echo(summarise(results).to_string(index=False))
 
 
 # ── eval ──────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,36 @@
+# The GINE encoder, single-task, one endpoint per run (ADR-0007).
+# Values follow 05-MODELS §2. Changing an experiment means changing this file or overriding on the
+# command line -- never editing a module (CLAUDE.md, "Code conventions").
+
+name: gnn
+
+# Which branches are active. Phase 3 is GNN-only; `sequence` and `cnn` arrive in phase 4 and are
+# REJECTED at construction rather than ignored, so asking for one now fails loudly instead of
+# quietly training a smaller model than the config describes.
+branches: [gnn]
+
+# ── GINE encoder (05-MODELS §2) ──────────────────────────────────────────────────
+# node_dim and edge_dim are NOT set here. They are read from the featuriser at runtime
+# (`node_feature_dim()`, `edge_feature_dim()`), because a mismatch between the featurised layer on
+# disk and a hand-copied number here is exactly the bug that is hardest to see: the model trains,
+# and only the numbers are wrong.
+gnn_layers: 5
+gnn_hidden: 300
+gnn_out: 256
+gnn_dropout: 0.2
+
+# ── Prediction head ──────────────────────────────────────────────────────────────
+# Emits a single unbounded value: a logit for a binary endpoint, a value for a regression one.
+# The sigmoid is applied at the point of use, never in the head, so the training path cannot feed
+# probabilities to a logit-expecting loss.
+head_hidden: 128
+head_dropout: 0.1
+
+# ── Optimisation ─────────────────────────────────────────────────────────────────
+learning_rate: 1.0e-3
+weight_decay: 0.0
+
+# ReduceLROnPlateau patience, in epochs. Deliberately shorter than the early-stopping patience in
+# trainer/default.yaml: the schedule should get a chance to rescue a plateau before the run is
+# abandoned. If early stopping fired first the scheduler would never act at all.
+scheduler_patience: 5

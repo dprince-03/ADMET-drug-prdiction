@@ -14,13 +14,52 @@ from admet.tasks import is_classification
 
 
 class EndpointHead(nn.Module):
-    """One endpoint. Regression or binary, per that endpoint's config."""
+    """One endpoint. Regression or binary, per that endpoint's config.
 
-    def __init__(self, *, in_dim: int, task: str) -> None:
-        raise NotImplementedError
+    Both tasks emit a single unbounded number of shape ``[B, 1]``. For a binary endpoint that is a
+    **logit**, not a probability: ``masked_loss`` uses
+    ``binary_cross_entropy_with_logits``, which is numerically stable in a way that a sigmoid
+    followed by ``binary_cross_entropy`` is not. Anything needing a probability applies the sigmoid
+    itself, at the point of use -- see :meth:`probabilities`.
+
+    ``task`` is validated at construction through :func:`admet.tasks.is_classification`, which
+    raises on an unrecognised string rather than defaulting to regression. A typo in an endpoint
+    config must not quietly train a classifier with MSE.
+    """
+
+    def __init__(self, *, in_dim: int, task: str, hidden: int = 128, dropout: float = 0.1) -> None:
+        super().__init__()
+        # Raises on an unknown task. Called for that effect, before any layer is built.
+        self.is_classification = is_classification(task)
+        self.task = task
+        self.in_dim = in_dim
+
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden, 1),
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        raise NotImplementedError
+        """Returns ``[B, 1]``: a logit for a binary endpoint, a value for a regression endpoint."""
+        if x.shape[-1] != self.in_dim:
+            raise ValueError(f"head expected {self.in_dim} input features, got {x.shape[-1]}")
+        prediction: torch.Tensor = self.net(x)
+        return prediction
+
+    def probabilities(self, x: torch.Tensor) -> torch.Tensor:
+        """Positive-class probabilities, for a binary endpoint only.
+
+        Separate from ``forward`` so the training path cannot accidentally feed probabilities to a
+        logit-expecting loss. Both ``roc-auc`` and ``pr-auc`` are computed on these, since a
+        thresholded label throws away the ranking those metrics measure.
+        """
+        if not self.is_classification:
+            raise ValueError(
+                f"probabilities() is meaningless for a {self.task} endpoint; use forward()"
+            )
+        return torch.sigmoid(self.forward(x))
 
 
 def masked_loss(
