@@ -506,9 +506,9 @@ def eval_report(
         typer.echo(f"no training record at {results}; nothing to report yet")
         raise typer.Exit(code=1)
 
-    import pandas as pd
+    from admet.eval.report import read_runs
 
-    frame = pd.read_parquet(results)
+    frame = read_runs(results)
     models = [model] if model else sorted(frame["model"].unique())
 
     sections: list[str] = []

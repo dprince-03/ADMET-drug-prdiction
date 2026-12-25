@@ -16,9 +16,38 @@ from admet.eval.metrics import direction
 logger = logging.getLogger(__name__)
 
 
+def read_runs(path: Path) -> pd.DataFrame:
+    """Read a training record: one parquet, or a directory of per-configuration parquets.
+
+    The grid runs configurations CONCURRENTLY, and `write_results` is a read-modify-write on one
+    file -- two runs finishing together would have the second silently overwrite the first's row.
+    Each configuration therefore owns its own file, and they are merged only for reading, which
+    no process does while writing.
+    """
+    path = Path(path)
+    if path.is_dir():
+        files = sorted(path.glob("ablation_*.parquet"))
+        if not files:
+            raise FileNotFoundError(f"no ablation_*.parquet under {path}")
+        frames = [pd.read_parquet(file) for file in files]
+        merged = pd.concat(frames, ignore_index=True)
+        logger.info("merged %d configuration file(s): %d rows", len(files), len(merged))
+        return merged
+    return pd.read_parquet(path)
+
+
+def merge_to(path: Path, out: Path) -> Path:
+    """Write the merged view, for tools and docs that want a single file."""
+    frame = read_runs(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_parquet(out, index=False)
+    logger.info("merged record written to %s (%d rows)", out, len(frame))
+    return out
+
+
 def summarise_runs(path: Path) -> pd.DataFrame:
     """Mean and standard deviation per (endpoint, configuration)."""
-    frame = pd.read_parquet(path)
+    frame = read_runs(path)
     keys = ["dataset", "metric"]
     for column in ("model", "regime"):
         if column in frame.columns:
@@ -151,4 +180,11 @@ def gate_table(runs: Path, *, model: str = "fusion_all") -> str:
     return "\n".join(lines)
 
 
-__all__ = ["compare_to_baseline", "gate_table", "markdown_table", "summarise_runs"]
+__all__ = [
+    "compare_to_baseline",
+    "gate_table",
+    "markdown_table",
+    "merge_to",
+    "read_runs",
+    "summarise_runs",
+]
