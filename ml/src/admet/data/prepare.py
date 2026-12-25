@@ -36,7 +36,7 @@ from admet.data.clean import (
     summarise_drops,
     write_drop_log,
 )
-from admet.data.splits import scaffold_split, tdc_train_valid_split
+from admet.data.splits import scaffold_kfold, scaffold_split, tdc_train_valid_split
 from admet.featurisers.descriptors import (
     apply_scaler,
     descriptor_names,
@@ -163,6 +163,22 @@ def _fp_shape(featuriser_cfg: Any) -> tuple[int, ...]:
     return tuple(int(v) for v in shape)
 
 
+def fold_dir_name(*, seed: int, cv_folds: int | None = None, cv_fold: int | None = None) -> str:
+    """Where one fold's artefacts live, under the dataset's featurised directory.
+
+    ``seed{N}`` for the ordinary fold the reported score comes from, and
+    ``seed{N}/cv{K}_fold{i}`` for a cross-validation fold used only to choose a stopping epoch.
+    The two are kept in separate directories on purpose: a CV fold has its own scaler and vocabulary
+    fitted on less data, so loading one in place of the other would quietly change what a reported
+    number means.
+    """
+    if cv_folds is None and cv_fold is None:
+        return f"seed{seed}"
+    if cv_folds is None or cv_fold is None:
+        raise ValueError("cv_folds and cv_fold must be given together")
+    return f"seed{seed}/cv{cv_folds}_fold{cv_fold}"
+
+
 def prepare_dataset(
     dataset: str,
     *,
@@ -178,6 +194,8 @@ def prepare_dataset(
     use_tdc_split: bool = True,
     reuse_molecule_features: bool = True,
     write_drops: bool = True,
+    cv_folds: int | None = None,
+    cv_fold: int | None = None,
 ) -> PrepareReport:
     """Clean and featurise one endpoint end to end. Returns the reconciliation report.
 
@@ -259,7 +277,20 @@ def prepare_dataset(
     # ---- fold-level artefacts, per seed ---------------------------------------------------
     train_val = cleaned[cleaned["split"] == "train_val"].reset_index(drop=True)
     test = cleaned[cleaned["split"] == "test"].reset_index(drop=True)
-    if use_tdc_split:
+    if cv_folds is not None or cv_fold is not None:
+        # Cross-validated model SELECTION, for small imbalanced endpoints. Each fold is
+        # written as a complete fold of its own -- its own descriptor scaler, keep-mask and
+        # token vocabulary, all fitted on that fold's train side alone. Sharing the
+        # seed-level scaler across folds would fit it on rows that then serve as validation,
+        # which is the silent leak CLAUDE.md section 6 exists to prevent. The cost is K times
+        # the featurisation; the alternative is a selection signal contaminated by the thing
+        # it selects on.
+        if cv_folds is None or cv_fold is None:
+            raise ValueError("cv_folds and cv_fold must be given together")
+        if not 0 <= cv_fold < cv_folds:
+            raise ValueError(f"cv_fold must lie in [0, {cv_folds}), got {cv_fold}")
+        train, validation = scaffold_kfold(train_val, folds=cv_folds, seed=seed)[cv_fold]
+    elif use_tdc_split:
         train, validation = tdc_train_valid_split(
             train_val, dataset=dataset, seed=seed, raw_dir=raw_dir
         )
@@ -275,7 +306,7 @@ def prepare_dataset(
         "test": [position[k] for k in test["inchikey"]],
     }
 
-    seed_dir = out / f"seed{seed}"
+    seed_dir = out / fold_dir_name(seed=seed, cv_folds=cv_folds, cv_fold=cv_fold)
     seed_dir.mkdir(parents=True, exist_ok=True)
     (seed_dir / "fold_index.json").write_text(json.dumps(fold_index, indent=1), encoding="utf-8")
 
@@ -417,6 +448,8 @@ def load_fold(
     featurised_dir: Path,
     processed_dir: Path,
     seed: int = 0,
+    cv_folds: int | None = None,
+    cv_fold: int | None = None,
 ) -> Fold:
     """Read one fold back off disk.
 
@@ -428,7 +461,7 @@ def load_fold(
         raise ValueError(f"split must be train, val or test, got {split!r}")
 
     root = featurised_dir / dataset
-    seed_dir = root / f"seed{seed}"
+    seed_dir = root / fold_dir_name(seed=seed, cv_folds=cv_folds, cv_fold=cv_fold)
     if not seed_dir.is_dir():
         raise FileNotFoundError(
             f"{seed_dir} is missing. Run `admet data prepare --dataset {dataset} --seed {seed}`."

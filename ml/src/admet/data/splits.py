@@ -11,6 +11,7 @@ train and test for any of the 22 datasets.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -83,6 +84,119 @@ def scaffold_split(
         100 * val_fraction,
     )
     return train.reset_index(drop=True), validation.reset_index(drop=True)
+
+
+def scaffold_kfold(
+    train_val: pd.DataFrame,
+    *,
+    folds: int,
+    seed: int,
+) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
+    """Scaffold-disjoint K-fold partition of ``train_val``, for model selection only.
+
+    **Why this exists.** A single validation carve is a weak selection signal on a small,
+    imbalanced endpoint. On ``bioavailability_ma`` (511 train_val rows, 77% positive) it leaves 64
+    validation molecules of which roughly fifteen are negative; across five seeds the validation
+    AUROC ranged 0.589 to 0.862 and the selected epoch ranged 1 to 14. Early stopping was being
+    driven by noise. Averaging the selection signal over K folds costs K times the training and
+    removes most of that variance.
+
+    **What this is not for.** It selects an epoch or a hyperparameter; it does not produce a
+    reported score, and the K fold models are not ensembled into one. Ensembling would change the
+    model class and make the result incomparable with every single-model number in the project.
+    The protocol stays: select here, refit once on all of ``train_val``, touch the test set once
+    (CLAUDE.md sections 2 and 5).
+
+    Scaffold groups are assigned to folds largest-first into whichever fold is currently smallest,
+    which keeps the folds close in size despite very uneven group sizes. The *assignment order* is
+    seeded, so different seeds give different partitions and the five-seed spread still reflects
+    the data partition and not only weight initialisation.
+
+    Args:
+        train_val: the training pool, carrying a ``scaffold`` column.
+        folds: how many folds. Must be at least 2 and at most the number of scaffold groups.
+        seed: shuffles the group order before assignment.
+
+    Returns:
+        ``folds`` pairs of ``(train, validation)``, each validation fold disjoint from its train
+        side by scaffold, and the validation folds collectively covering every row exactly once.
+
+    Raises:
+        ValueError: if ``folds`` is out of range, the frame is empty, lacks ``scaffold``, or the
+            partition leaves a fold empty.
+    """
+    if folds < 2:
+        raise ValueError(f"folds must be at least 2, got {folds}")
+    if "scaffold" not in train_val.columns:
+        raise ValueError("train_val must carry a `scaffold` column; run clean_dataset first")
+    if train_val.empty:
+        raise ValueError("cannot split an empty frame")
+
+    groups = [frame for _, frame in train_val.groupby("scaffold", sort=True)]
+    if folds > len(groups):
+        raise ValueError(
+            f"cannot make {folds} scaffold-disjoint folds from {len(groups)} scaffold group(s); "
+            "this endpoint has too little distinct chemistry for cross-validated selection"
+        )
+
+    order = pd.Series(range(len(groups))).sample(frac=1.0, random_state=seed).tolist()
+    # Largest group first, so one dominant scaffold cannot land last and unbalance a fold it is
+    # then too late to compensate for. The seeded shuffle above breaks ties between equal sizes.
+    order.sort(key=lambda position: -len(groups[position]))
+
+    buckets: list[list[int]] = [[] for _ in range(folds)]
+    sizes = [0] * folds
+    for position in order:
+        target = sizes.index(min(sizes))
+        buckets[target].extend(groups[position].index.tolist())
+        sizes[target] += len(groups[position])
+
+    partition: list[tuple[pd.DataFrame, pd.DataFrame]] = []
+    for index, held_out in enumerate(buckets):
+        if not held_out:
+            raise ValueError(
+                f"fold {index} came out empty from {len(groups)} scaffold group(s); "
+                f"reduce folds below {folds}"
+            )
+        validation = train_val.loc[held_out]
+        train = train_val.drop(index=held_out)
+        if train.empty:
+            raise ValueError(f"fold {index} left no training rows")
+
+        leaked = set(train["scaffold"]) & set(validation["scaffold"])
+        if leaked:
+            raise ValueError(f"fold {index} leaked {len(leaked)} scaffold(s) across train/val")
+
+        partition.append((train.reset_index(drop=True), validation.reset_index(drop=True)))
+
+    logger.debug(
+        "scaffold %d-fold seed=%d: validation sizes %s",
+        folds,
+        seed,
+        [len(v) for _, v in partition],
+    )
+    return partition
+
+
+def select_epoch(selected: Sequence[int]) -> int:
+    """One stopping epoch from the per-fold choices.
+
+    The **median**, not the mean: the per-fold choice is an ordinal position in a noisy sequence,
+    and on a small endpoint one fold routinely stops at epoch 1 while another runs to 14. A mean
+    is dragged by that single outlier; a median is not. Ties round up, because stopping too early
+    on a small endpoint costs more than one extra epoch of overfitting.
+
+    Raises:
+        ValueError: if no epochs were supplied -- an empty selection means every fold failed, and
+            silently returning a default would hide that.
+    """
+    if not selected:
+        raise ValueError("no per-fold epochs to select from; every fold must report one")
+    ordered = sorted(selected)
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return int(ordered[middle])
+    return int(-(-(ordered[middle - 1] + ordered[middle]) // 2))
 
 
 def inchikey_overlap(left: pd.DataFrame, right: pd.DataFrame) -> set[str]:

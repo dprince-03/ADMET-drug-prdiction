@@ -280,3 +280,42 @@ SELECT dataset, count(*), avg(Y) FROM 'data/processed/*.parquet' GROUP BY 1;
 - No dataset is committed to the repository.
 - Featurisation happens once, to disk. Never inside a dataloader.
 - Canonicalisation happens before tokenisation, deduplication and storage, always.
+
+## Cross-validated model selection on small endpoints
+
+**Added 2026-12-26, as hygiene rather than as a fix for anything.** The 64-molecule validation
+carve on `bioavailability_ma` was once written up as the leading explanation for a reproduction
+failure. That failure did not exist — the reference value was another benchmark's, see
+[23-MODEL-RESULTS](23-MODEL-RESULTS.md). The weak selection signal is real all the same, and is
+worth removing on its own merits; it is simply not evidence of anything.
+
+Measured on `bioavailability_ma` (511 `train_val` rows, 77% positive, 364 scaffold groups):
+
+| | train | validation | negatives informing selection |
+|---|---:|---:|---:|
+| single carve (what reported scores use) | 447 | 64 | **18** |
+| 5-fold scaffold CV (selection only) | ~409 | ~102 each | **116** |
+
+Across five seeds the single carve gave validation AUROCs of 0.589, 0.709, 0.751, 0.776, 0.862 and
+selected epochs of 1, 6, 7, 13, 14. That is selection driven by noise.
+
+`admet data prepare --cv-folds 5` writes, per seed, K scaffold-disjoint folds under
+`seed{N}/cv{K}_fold{i}/`. Three properties make this safe:
+
+- **Each fold is a complete fold.** Its own descriptor scaler, keep-mask and token vocabulary,
+  each fitted on that fold's train side alone. Sharing the seed-level scaler across folds would
+  fit it on rows that then serve as validation — the silent leak §6 of CLAUDE.md exists to
+  prevent. Verified: the five folds' scaler means are 2.75074, 2.69540, 2.69436, 2.70851, 2.68954,
+  all distinct from each other and from the reported fold's 2.75168.
+- **Separate directories.** A CV fold's scaler is fitted on less data, so loading one in place of
+  the reported fold would quietly change what a number means. `fold_dir_name` keeps them apart and
+  `load_fold` will not silently substitute one for the other.
+- **It selects, it does not score.** The K fold models choose a stopping epoch —
+  `splits.select_epoch` takes the **median**, not the mean, because one fold routinely stops at
+  epoch 1 while another runs to 14 and a mean is dragged by that outlier. The model is then refit
+  once on all of `train_val` and the test set is touched once, per seed, per endpoint. The folds
+  are **not** ensembled: that would change the model class and make the result incomparable with
+  every single-model number in the project.
+
+The cost is K times the featurisation and K+1 times the training per seed. The reported split is
+untouched, so every existing number remains comparable.

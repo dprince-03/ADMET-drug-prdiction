@@ -108,6 +108,13 @@ def data_prepare(
     featurised_dir: Path = typer.Option(Path("../data/featurised")),
     drop_log: Path = typer.Option(Path("../data/logs/drops.csv")),
     val_fraction: float = typer.Option(0.1, help="Fraction of train_val held out for validation."),
+    cv_folds: int = typer.Option(
+        0,
+        "--cv-folds",
+        help="Also write K scaffold-disjoint cross-validation folds per seed, for model "
+        "selection on small imbalanced endpoints. Each gets its own scaler and vocabulary. "
+        "0 disables it. These never produce a reported score.",
+    ),
 ) -> None:
     """Clean and featurise. Writes the processed and featurised layers, plus the drop log."""
     _configure_logging()
@@ -152,6 +159,25 @@ def data_prepare(
             write_drops=seed == first_seed,
         )
         reports.append(report)
+        for fold in range(cv_folds):
+            # Each CV fold is a complete fold: its own descriptor scaler, keep-mask and token
+            # vocabulary, fitted on that fold's train side only. Reusing the seed-level
+            # scaler would fit it on rows the fold then validates against.
+            prepare_dataset(
+                name,
+                raw_dir=raw_dir,
+                processed_dir=processed_dir,
+                featurised_dir=featurised_dir,
+                drop_log=drop_log,
+                clean_cfg=clean_cfg,
+                featuriser_cfg=featuriser_cfg,
+                task=tasks.get(name, "regression"),
+                seed=seed,
+                val_fraction=val_fraction,
+                write_drops=False,
+                cv_folds=cv_folds,
+                cv_fold=fold,
+            )
         typer.echo(
             f"{report.dataset:34s} s{seed} {report.raw_rows:>6} raw -> "
             f"{report.cleaned_rows:>6} cleaned "
