@@ -574,10 +574,41 @@ def stage1_train(
 
 
 @app.command("export")
-def export(version: str = typer.Option(..., help="Semantic version, e.g. 1.2.0")) -> None:
-    """Assemble a servable artefact directory and its model card. No card, no export."""
-    raise NotImplementedError
+def export(
+    version: str = typer.Option(..., "--version", help="Semantic version, e.g. v1.0.0"),
+    results: Path = typer.Option(
+        Path("results/ablation.parquet"), "--results", help="Training record to select from."
+    ),
+    baseline: Path = typer.Option(
+        Path("results/baseline.parquet"), "--baseline", help="XGBoost control, for the card."
+    ),
+    releases_dir: Path = typer.Option(Path("artifacts/releases"), "--releases"),
+    checkpoint_dir: Path = typer.Option(Path("artifacts/checkpoints"), "--checkpoints"),
+    model: str = typer.Option(
+        None, "--model", help="Fix one configuration. Default: best per endpoint."
+    ),
+    regime: str = typer.Option("scratch", "--regime", help="scratch or stage1."),
+    no_weights: bool = typer.Option(
+        False, "--no-weights", help="Write the card only, without copying checkpoints."
+    ),
+) -> None:
+    """Cut a release the serving layer can load (14-MODEL-ARTIFACTS).
 
+    Selects the MEDIAN seed per endpoint, not the best: picking the best would be selecting on
+    the test set. The card records mean and standard deviation across all seeds, and the XGBoost
+    score beside every metric, so a loss cannot be left out of the summary.
+    """
+    _configure_logging()
+    from admet.release.export import export_release
 
-if __name__ == "__main__":
-    app()
+    card = export_release(
+        version,
+        results=results,
+        releases_dir=releases_dir,
+        checkpoint_dir=checkpoint_dir,
+        baseline=baseline if baseline.exists() else None,
+        model=model,
+        regime=regime,
+        copy_weights=not no_weights,
+    )
+    typer.echo(f"wrote {card}")

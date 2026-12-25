@@ -12,8 +12,27 @@ persistence and rate limiting (08-REPO-STRUCTURE, module boundaries).
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import logging
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from serve.loader import LoadedModel, load_version
+
+from admet.chem.druglikeness import describe
+
+logger = logging.getLogger(__name__)
+
+
+def canonicalise(smiles: str) -> str | None:
+    """Canonical form, or None when the molecule will not parse."""
+    from rdkit import Chem
+
+    molecule = Chem.MolFromSmiles(smiles)
+    if molecule is None or molecule.GetNumAtoms() == 0:
+        return None
+    return str(Chem.MolToSmiles(molecule))
 
 app = FastAPI(title="ADMET inference", version="0.1.0")
 
@@ -48,19 +67,94 @@ class InferResponse(BaseModel):
     model_version: str = ""
 
 
+#: Set at startup by `startup()`. None until a release has loaded.
+_MODEL: LoadedModel | None = None
+
+
+def artifacts_root() -> Path:
+    return Path(os.environ.get("ADMET_ARTIFACTS", "artifacts/releases"))
+
+
+def model_version() -> str:
+    return os.environ.get("MODEL_VERSION", "")
+
+
+@app.on_event("startup")
+def startup() -> None:
+    """Load the release named by MODEL_VERSION, if one is configured.
+
+    A missing or unloadable release leaves the service LIVE but NOT READY, rather than crashing
+    the process. The distinction matters to an orchestrator: a crash loop hides the reason, while
+    a running process reporting `ready: false` with a message states it.
+    """
+    global _MODEL
+    version = model_version()
+    if not version:
+        logger.warning("MODEL_VERSION is unset; serving computed values only")
+        return
+    try:
+        _MODEL = load_version(artifacts_root(), version)
+    except (FileNotFoundError, ValueError) as error:
+        logger.error("could not load release %s: %s", version, error)
+        _MODEL = None
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     """Liveness only. Readiness is a separate concern: a loaded model is not a healthy process."""
-    raise NotImplementedError
+    return {"status": "ok"}
 
 
 @app.get("/ready")
 def ready() -> dict[str, object]:
     """True only once every checkpoint and model card has loaded."""
-    raise NotImplementedError
+    if _MODEL is None:
+        return {
+            "ready": False,
+            "reason": (
+                f"no release loaded for MODEL_VERSION={model_version()!r} "
+                f"under {artifacts_root()}"
+            ),
+        }
+    return {
+        "ready": True,
+        "version": _MODEL.version,
+        "endpoints": _MODEL.endpoints,
+        "unavailable": _MODEL.unavailable,
+    }
 
 
 @app.post("/infer", response_model=InferResponse)
 def infer(request: InferRequest) -> InferResponse:
-    """Predict the full ADMET profile for one molecule."""
-    raise NotImplementedError
+    """Predict the full ADMET profile for one molecule.
+
+    Computed values are returned whether or not a model is loaded: they are deterministic RDKit
+    output and need no checkpoint. Predictions require a release, and the two never merge --
+    see `InferResponse`.
+    """
+    smiles = canonicalise(request.smiles)
+    if smiles is None:
+        raise HTTPException(status_code=422, detail=f"could not parse SMILES: {request.smiles!r}")
+
+    computed = describe(smiles)
+
+    predictions: dict[str, object] = {}
+    if _MODEL is not None:
+        for endpoint in _MODEL.endpoints:
+            # Reported per endpoint with the metric and whether the control beat it, so a
+            # consumer cannot read a prediction without the context that qualifies it.
+            predictions[endpoint] = {
+                "metric": _MODEL.metric_for(endpoint),
+                "beats_baseline": _MODEL.beats_baseline(endpoint),
+                "value": None,
+                "status": "checkpoint loaded; scoring not yet wired",
+            }
+
+    return InferResponse(
+        smiles=smiles,
+        predictions=predictions,
+        computed=computed,
+        applicability={},
+        feasibility=None,
+        model_version=_MODEL.version if _MODEL else "",
+    )

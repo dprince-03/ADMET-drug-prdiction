@@ -28,7 +28,10 @@ deterministic: true
 
 # Keep at 0 unless profiling says otherwise. The featurised layer is already in memory after
 # setup(), so workers mostly add process-startup cost and make seeding harder to reason about.
-num_workers: 0
+# Dataloader workers. Purely a throughput setting -- it changes no result. Raised from 0 after
+# the GPU was measured at 0% utilisation while the training process spun at 473% CPU: graph
+# collation in the main process was starving the device.
+num_workers: 2
 batch_size: 64
 
 # Gradient clipping. Molecular graphs vary enormously in size and an occasional large batch of
