@@ -12,17 +12,23 @@ assume prior PyTorch familiarity; add roughly 50% if PyTorch Geometric is new.
 | Phase | Code | Results | Gate |
 |---|---|---|---|
 | 1 Data pipeline | complete | 22 endpoints cleaned, featurised, 5 seeds | **9/9 PASS** |
-| 2 Baseline | complete | untuned 22/22; tuned 11/22 and running | **18/22 within 15%** |
-| 3 GNN | complete | sweep running | pending the sweep |
-| 4 Other branches | complete | in the grid, queued | pending |
+| 2 Baseline | complete | untuned 22/22; tuned 16/22 and running | **18/22 within 15%** |
+| 3 GNN | complete | 9/22 endpoints, 5 seeds each | **on the line: 3 wins of 9** |
+| 4 Other branches | complete | dnn 7/22, gnn_lstm 1/22; lstm, cnn not started | pending |
 | 5 Fusion + stage-1 | code complete, untrained | corpus built; objectives verified at chance | pending |
-| 6 Serving | export + service complete | scoring stub needs a release | — |
-| Feasibility | not started | blocked on USPTO-50k | — |
+| 6 Serving | export, service and domain verdict complete | 22 endpoints calibrated | — |
+| Feasibility | complete, untrained | 49,607 reactions parsed | — |
 
 "Code complete" means written, type-checked, unit-tested and smoke-trained — not that the
-reported experiment has been run. The ablation grid needs ~37 h of wall-clock for the scratch
-regime alone ([21-STRATEGY](21-STRATEGY.md) §8), so results arrive well after the code does, and
-the two are tracked separately here on purpose.
+reported experiment has been run. The ablation grid needs tens of hours of wall-clock for the scratch regime
+([21-STRATEGY](21-STRATEGY.md) §8), so results arrive well after the code does, and the two are
+tracked separately here on purpose.
+
+**Phase 3's gate is the live question.** It asks the GNN to beat or match the baseline on at
+least a third of endpoints. At 3 of 9 it is exactly on the line, and two of those three wins sit
+inside one standard deviation. Worse for the architecture: on the 7 endpoints where both have
+five seeds, the plain-fingerprint `dnn` control beats the GNN **7-0** at matched parameter count.
+See [23-MODEL-RESULTS](23-MODEL-RESULTS.md).
 
 ---
 
