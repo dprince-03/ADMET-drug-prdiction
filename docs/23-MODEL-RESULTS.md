@@ -46,6 +46,41 @@ The obvious explanation would be that `dnn` is simply a bigger model. It is not:
 
 Within 8,000 parameters of each other. At matched capacity the fingerprint wins.
 
+### What this comparison does and does not show
+
+**The two configurations do not see the same information**, and an earlier draft of this
+document glossed the result as "message passing contributes nothing". That overreached.
+
+| Configuration | Input |
+|---|---|
+| `gnn` | the molecular graph, and nothing else (`BRANCH_PATHS["gnn"] = ("gnn",)`) |
+| `dnn` | ECFP4 fingerprint **and the RDKit descriptor vector** |
+
+The descriptors are MW, logP, TPSA, HBD, HBA and the rest -- precisely the physicochemical
+quantities that drive absorption, permeability and clearance. `dnn` is handed them, computed
+exactly. The GNN must infer them from the graph, from a few hundred molecules.
+
+So the honest claim is narrower than the one first written here: **the graph view alone loses to
+fingerprint-plus-descriptors**. That is exactly the comparison 06-EVALUATION section 4a asks for,
+and it is a real result about whether the graph branch earns its place. It is *not* evidence
+that message passing is uninformative, because the comparison does not hold the input fixed.
+
+The configuration that would isolate message passing properly is `gnn` **with** the descriptor
+path. The documented grid reaches it only inside `gnn_cnn`, where it is confounded with the image
+branch. That is a gap in the ablation worth naming.
+
+### Overfitting is not the difference either
+
+Both configurations overfit severely on the small endpoints. Read the loss curves in
+`results/figures/`: on `bioavailability_ma`, `dnn` drives training loss to 0.0 while validation
+loss climbs to between 1.2 and 3.9, and its best epoch arrives even earlier than the GNN's. The
+GNN's validation loss rises to between 1.0 and 1.8 on the same endpoint.
+
+`dnn` overfits *harder* and still scores better. Early stopping with best-checkpoint restore
+(`ckpt_path="best"`) means neither model's reported score comes from its drifted final weights.
+The difference between them is what their best checkpoint achieves, not how badly either one
+memorises afterwards.
+
 ### What the training curves show
 
 `results/figures/loss_bbb_martins_gnn.png`: the GNN's training loss falls toward zero while its
