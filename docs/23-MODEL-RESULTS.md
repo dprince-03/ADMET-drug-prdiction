@@ -326,11 +326,20 @@ Largest gains over XGBoost: `half_life_obach` 0.545 vs 0.183 spearman, `vdss_lom
 
 ### Against the published leaderboard
 
-**21 / 22 endpoints within 15% of the published same-class figure.** Median shortfall against the
-rank-1 entry is 5.1%; 16 of 22 are within 10% of rank 1, and two endpoints beat it
-(`clearance_hepatocyte_az` 0.540 vs 0.536, `ppbr_az` 7.294 vs 7.440).
+> **Provisional, 2026-12-25.** Every figure in this subsection is computed against
+> `ml/configs/leaderboard.yaml`, transcribed from the live TDC pages. One of those pages is
+> demonstrably not showing its own dataset's results (see the retraction below), so the rest are
+> under audit. The counts here will be recomputed once each reference value has been checked
+> against its source paper. **Our measured scores are unaffected** — only what they are compared
+> against.
 
-On the seven endpoints where **MiniMol itself is the published rank-1 entry**, this is a
+Against the live-page reference as transcribed: 21 / 22 endpoints within 15% of the published
+same-class figure, median shortfall against rank-1 of 5.1%, 16 of 22 within 10% of rank-1, and
+two endpoints beating it (`clearance_hepatocyte_az` 0.540 vs 0.536, `ppbr_az` 7.294 vs 7.440).
+With `bioavailability_ma` corrected to MiniMol's published 0.699 that first count becomes 22 / 22,
+but the audit may move others.
+
+On the seven endpoints where the live page shows **MiniMol as the rank-1 entry**, this is a
 reproduction test rather than a comparison — their paper also feeds the embeddings to a simple
 MLP, which is what this config does:
 
@@ -342,42 +351,81 @@ MLP, which is what this config does:
 | solubility_aqsoldb | mae | 0.7670 | 0.741 | +0.026 |
 | lipophilicity_astrazeneca | mae | 0.4796 | 0.456 | +0.024 |
 | cyp2c9_substrate_carbonmangels | pr-auc | 0.4218 | 0.474 | −0.052 |
-| **bioavailability_ma** | roc-auc | **0.6783** | **0.942** | **−0.264** |
+| ~~bioavailability_ma~~ | roc-auc | 0.6783 | ~~0.942~~ **0.699** | **−0.021** |
 
-Six of seven reproduce within 0.052. That is the pipeline validating itself end to end — the
-featuriser, the fold machinery, the head and the metric all agree with an independent
+**Seven of seven reproduce within 0.052.** That is the pipeline validating itself end to end —
+the featuriser, the fold machinery, the head and the metric all agree with an independent
 implementation of the same idea.
+
+The `bioavailability_ma` row was published here on 2026-12-25 as `0.942`, a reproduction failure
+of −0.264, with a page of reasoning about why. That was wrong. The retraction is below; the
+original claim is kept visible rather than deleted.
 
 `caco2_wang` is worth noting separately: MiniMol's own published entry there is **0.350 MAE**
 (rank 15), and this reproduction gets **0.3085** — better than their reported figure.
 
-### The one endpoint that fails, and what it is not
+### RETRACTED 2026-12-25 — "the one endpoint that fails"
 
-`bioavailability_ma` is short by 26.1% against same-class and is the only endpoint outside
-tolerance. Before reporting it as a model result, three things were checked:
+**What was published here, earlier the same day.** That `bioavailability_ma` was short by 26.1%
+against same-class, the only endpoint outside tolerance, at 0.678 against a published 0.942. That
+three checks had ruled out a transcription error, a split deviation and a single misbehaving
+model. That the leading hypothesis was our 64-molecule validation fold.
 
-1. **It is not a transcription error.** The TDC page was re-read: MiniMol is rank 1 at
-   0.942 ± 0.002, and the *entire* 20-row leaderboard spans 0.818 (Basic ML) to 0.942. Our 0.678
-   sits below the worst published entry.
-2. **It is not a split deviation.** Our test split was compared against TDC's official
-   `test.csv`: 128 molecules both sides, canonical SMILES sets **identical**, test label mean
-   0.7578 both sides, and zero TDC test molecules present in our train_val. CLAUDE.md §2 holds.
-3. **It is not one model misbehaving.** XGBoost gets 0.696, the DNN 0.706, MiniMol 0.678. Three
-   independent model classes on the official split agree within 0.03 of each other and all sit
-   ~0.12 below the lowest published number.
+**What is actually true.** MiniMol's own paper, Table 2, reports **0.699 ± .008 on
+Bioavailability_Ma, ranked 6 of 7**, against a leaderboard SOTA of **0.748 ± .033** as of January
+2024. Our 0.678 is **0.021** from MiniMol's own published figure — inside the band every other
+endpoint reproduced within. There was never a reproduction failure here.
 
-**The leading hypothesis is our validation fold, not our model.** The per-seed record shows
-447 train / 64 val, with 77% of labels positive — about 15 negatives in the validation fold.
-Validation AUROC across seeds runs 0.589, 0.709, 0.751, 0.776, 0.862, and the selected epoch runs
-1, 6, 7, 13, 14. Model selection and early stopping are being driven by noise on fifteen negative
-examples. Published methods on this endpoint may cross-validate over `train_val` rather than hold
-out a single small fold, which would be a protocol difference rather than a modelling one.
+**What was wrong, precisely.** The comparison used the figure on the live TDC
+`04bioav` page (MiniMol 0.942 ± 0.002, rank 1), which disagrees with MiniMol's own paper by
+**0.243 AUROC**. Evidence that the live page is not showing Bioavailability_Ma data at all:
 
-That is a hypothesis with a clear test (cross-validated model selection within `train_val`, test
-still touched once), not a conclusion. The alternative — that this endpoint's published numbers
-do not reproduce — is also live, and there are two 2026 audits of reproducibility and leakage in
-these specific leaderboards worth reading before either is asserted. **Neither claim is made
-here.** What is established is that the gap is not our split, not our metric and not one model.
+| | |
+|---|---|
+| Rows on the live Bioavailability_Ma page | 20 |
+| Rows on the live Pgp_Broccatelli page | 16 |
+| Pgp rows appearing on the Bioavailability page with **identical score, identical std, identical relative order** | **16 of 16** |
+| Rows unique to the Bioavailability page | 4 — MiniMol 0.942, CFA 0.928, ADMETrix 0.926, DeepMol 0.922, interleaved by score |
+| Dataset sizes | Bioavailability_Ma 640 compounds; Pgp_Broccatelli 1,212 |
+
+Sixteen (score, std) pairs matching to three decimals across two differently-sized datasets is
+not chance. **The row-level identity is proven.** That the page is *serving Pgp_Broccatelli's
+leaderboard* is the only explanation available for it, but it is an inference from that evidence,
+not something TDC states — recorded as inference, deliberately.
+
+**How it was found.** Not by us. The project owner recognised the reference value as implausible
+and asked for it to be read off the paper. Everything above followed from that one instruction.
+
+**Why it should have been caught here, which is the part worth keeping.** Three failures
+compounded:
+
+1. **The checks all pointed inward.** Three were applied to our pipeline and none to the
+   reference number.
+2. **The disconfirming evidence was already in hand.** `ml/configs/leaderboard.yaml` records
+   `pgp_broccatelli` rank-1 as MapLight + GNN 0.938 ± 0.002 — row 2 of the Bioavailability page
+   read minutes earlier. Both were read in the same session and never crossed.
+3. **The repository already said so.** [21-STRATEGY](21-STRATEGY.md) §6a had flagged this exact
+   figure on 2026-12-25, recorded the honest ceiling as 0.756 against the live 0.942, chose the
+   table value over the live one, and stated the governing rule in terms that leave nothing to
+   interpret: *"a result above roughly 0.80 on Bioavailability_Ma should be treated as a leak"*,
+   which *"applies to other people's numbers as readily as to ours."* The untuned XGBoost control
+   recorded there, **0.7323 ± 0.0166**, already agreed with MiniMol's 0.699 and the 0.748 SOTA.
+   Every number in the repository cohered once 0.942 was discarded.
+
+The tell that was reasoned past: three independent model classes agreeing at 0.68–0.71 while all
+twenty "published" entries cleared 0.818. That was written up here as evidence the gap was real.
+Models do not fail in unison; reference values do.
+
+**On the validation-fold hypothesis.** It is withdrawn as a diagnosis — there is no longer a gap
+for it to explain. 447 train / 64 val at 77% positive is still about fifteen negatives, and
+selected epochs still ranged 1 to 14 across seeds, so the fix stays on the list as general
+hygiene for small imbalanced endpoints. It is not evidence of anything and no result is attributed
+to it.
+
+**What stands unchanged.** Every measured number. Our 0.678 ± 0.030 was correct when it was
+published and is correct now; only the figure it was compared against has changed. The split
+check, the three-model agreement and the per-seed record are all still valid observations — they
+were simply aimed at the wrong target.
 
 ### Reading caveats carried from the overlap measurement
 

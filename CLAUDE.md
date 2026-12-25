@@ -183,3 +183,28 @@ Three things warrant stopping and asking rather than guessing:
 
 The second one especially. On this problem, an excellent result is more likely to be a leak than a
 breakthrough.
+
+### The too-good rule points at reference values too
+
+It applies to **other people's numbers as readily as to ours**. A published figure is a
+measurement someone else made, with the same ways of going wrong, plus transcription and a
+website in between. Check it against its source paper before treating a gap as yours.
+
+Two things make this concrete, both learned on 2026-12-25:
+
+- **A hypothesis that explains an artefact is the most dangerous kind.** Our
+  `bioavailability_ma` score was 0.264 below a "published" figure. A real, visible weakness in
+  our pipeline — a 64-molecule validation fold at 77% positive, selected epochs ranging 1 to 14 —
+  was available to explain it, and was written up as the leading diagnosis. The explanation was
+  sound. The thing it explained did not exist: the reference value came from a TDC page serving a
+  different dataset's leaderboard, and MiniMol's own paper reports 0.699, which we were within
+  0.021 of. Having a good explanation for a discrepancy is not evidence the discrepancy is real.
+  Establish that it is real first.
+- **Models do not fail in unison; reference values do.** Three independent model classes
+  (gradient-boosted trees on fingerprints, an MLP on the same, and a foundation model's
+  embeddings) agreed within 0.03 of each other and all sat below every one of twenty published
+  entries. That convergence was reported as evidence the gap was genuine. It was the opposite:
+  the one thing all three had in common was what they were being compared against.
+
+When our number disagrees with a published one by more than the spread between our own model
+classes, audit the published number before diagnosing ours.
