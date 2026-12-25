@@ -359,6 +359,9 @@ def train_model(
                 processed_dir=processed_dir,
                 model_config=model_cfg,
                 stage1_dir=stage1_dir,
+                # The history, run record and predictions land beside the results file, so a
+                # sweep writing ablation_gnn_scratch.parquet keeps its own capture in results/.
+                results_dir=results.parent,
                 trainer_config=trainer_cfg,
                 tracking_uri=tracking_uri,
                 checkpoint_dir=checkpoint_dir / name / f"seed{seed}",

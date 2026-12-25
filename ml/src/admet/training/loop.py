@@ -18,15 +18,23 @@ import json
 import logging
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pandas as pd
 from lightning.pytorch.callbacks import Callback
 
 from admet.eval.metrics import direction
 from admet.seeding import seed_everything
+from admet.training.record import (
+    RunRecorder,
+    data_hash,
+    write_predictions,
+    write_run_record,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +147,7 @@ def train_one(
     stage1_dir: Path | None = None,
     freeze_epochs: int = 2,
     stage1_lr_scale: float = 0.1,
+    results_dir: Path = Path("results"),
 ) -> TrainResult:
     """Train and evaluate one endpoint at one seed."""
     import lightning as L
@@ -231,6 +240,19 @@ def train_one(
             )
         )
 
+    # One run, one id -- the key that joins the history, the run record and the predictions.
+    run_id = f"{dataset}-{model_name}-{regime}-seed{seed}-{uuid4().hex[:8]}"
+    recorder = RunRecorder(
+        run_id=run_id,
+        dataset=dataset,
+        config=model_name,
+        regime=regime,
+        seed=seed,
+        metric=metric,
+        history_path=Path(results_dir) / "history.parquet",
+    )
+    callbacks.append(recorder)
+
     checkpoint: ModelCheckpoint | None = None
     if trainer_cfg.get("checkpoint", True):
         checkpoint = ModelCheckpoint(
@@ -298,6 +320,44 @@ def train_one(
     )
     test_score = float(module.test_metrics.get(metric, float("nan")))
 
+    recorder.flush()
+    predictions_path = write_predictions(
+        module,
+        data,
+        run_id=run_id,
+        out_dir=Path(results_dir) / "predictions",
+        trainer=trainer,
+        ckpt_path="best" if best_path else None,
+    )
+    n_params = sum(p.numel() for p in module.parameters())
+    write_run_record(
+        {
+            "run_id": run_id,
+            "dataset": dataset,
+            "config": model_name,
+            "regime": regime,
+            "seed": seed,
+            "git_sha": git_sha(),
+            "data_hash": data_hash(Path(featurised_dir) / dataset),
+            "best_epoch": best_epoch,
+            "epochs_run": int(trainer.current_epoch),
+            "test_metric_name": metric,
+            "test_metric": test_score,
+            "val_metric": val_score,
+            "n_train": data.size("train"),
+            "n_val": data.size("val"),
+            "n_test": data.size("test"),
+            "params": n_params,
+            "total_time_s": time.monotonic() - recorder.started,
+            "ckpt_path": best_path,
+            "predictions_path": str(predictions_path) if predictions_path else "",
+            "branches": ",".join(module.branches),
+            "gates": json.dumps(module.test_gates),
+            "config_values": repr(dict(sorted(model_cfg.items()))),
+        },
+        Path(results_dir) / "runs.parquet",
+    )
+
     return TrainResult(
         dataset=dataset,
         seed=seed,
@@ -313,7 +373,7 @@ def train_one(
         model=model_name,
         branches=",".join(module.branches),
         git_sha=git_sha(),
-        params=sum(p.numel() for p in module.parameters()),
+        params=n_params,
         # Averaged over the test set by the module. This is the project's interesting
         # output: which representation each ADMET property actually depends on.
         gates=json.dumps(module.test_gates),

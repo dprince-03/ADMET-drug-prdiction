@@ -100,6 +100,11 @@ def fold_to_graphs(fold: Fold, *, scaler: TargetScaler | None = None) -> list[Da
         # Masked on the RAW label: scaling a NaN leaves a NaN, but testing the raw value is the
         # clearer statement of what is being asked.
         data.label_mask = torch.tensor([[not np.isnan(raw_label)]], dtype=torch.bool)
+        # Carried so a prediction can be traced back to a molecule. PyG collates a non-tensor
+        # attribute into a list, so a batch arrives with `batch.smiles` as list[str]. Without an
+        # identity on each row, a predictions file is a column of numbers nobody can join to
+        # anything -- no error analysis, no calibration curve, no conformal set.
+        data.smiles = fold.smiles[i]
         data.token_ids = torch.as_tensor(fold.token_ids[i], dtype=torch.long).unsqueeze(0)
         data.token_mask = torch.as_tensor(fold.token_mask[i], dtype=torch.long).unsqueeze(0)
         data.fingerprint = torch.as_tensor(fold.fingerprints[i], dtype=torch.float32).unsqueeze(0)

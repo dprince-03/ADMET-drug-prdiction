@@ -218,6 +218,8 @@ class AdmetLitModule(L.LightningModule):
 
         # Buffers for epoch-level metrics. Lightning's `log` cannot compute AUROC, which needs the
         # whole epoch's predictions ranked together rather than a mean of per-batch values.
+        self._train_buffer: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        self._train_gate_buffer: list[torch.Tensor] = []
         self._val_buffer: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         self._test_buffer: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         self.test_metrics: dict[str, float] = {}
@@ -265,9 +267,37 @@ class AdmetLitModule(L.LightningModule):
         return loss, prediction, target, mask, gates
 
     def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # noqa: ARG002
-        loss, _, _, _, _ = self._step(batch)
+        loss, prediction, target, mask, gates = self._step(batch)
         self.log("train/loss", loss, batch_size=batch.num_graphs, prog_bar=True)
+        # Buffered so `on_train_epoch_end` can report the TRAINING metric, not just the loss.
+        # Without this, telling overfitting from underfitting needs a separate diagnostic run --
+        # which is exactly what it cost us once already. A train score near the ceiling beside a
+        # near-chance validation score is overfitting; both low is a model that never fit at all.
+        #
+        # Measured in train mode, so dropout is active and the weights move within the epoch:
+        # this is a LOWER bound on how well the model fits its training data, not a clean
+        # evaluation of it. That is the right trade here -- a clean pass would cost a second
+        # forward pass over the training fold on every epoch of all 1,320 grid runs, and a lower
+        # bound already separates the two cases the diagnostic exists to tell apart.
+        self._train_buffer.append((prediction.detach(), target.detach(), mask.detach()))
+        if gates is not None:
+            self._train_gate_buffer.append(gates.detach())
         return loss
+
+    def on_train_epoch_end(self) -> None:
+        if not self._train_buffer:
+            return
+        y_true, y_pred = self._drain(self._train_buffer)
+        if len(y_true) == 0:
+            return
+        self.log(f"train/{self.metric}", score(y_true, y_pred, metric=self.metric))
+        if self._train_gate_buffer:
+            averaged = torch.cat(self._train_gate_buffer).float().mean(dim=0)
+            for name, value in zip(self.paths, averaged.tolist(), strict=False):
+                # Per epoch, not just at test: watching a gate close on a branch during training
+                # says more than its final value does.
+                self.log(f"gate/{name}", value)
+            self._train_gate_buffer.clear()
 
     def validation_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # noqa: ARG002
         loss, prediction, target, mask, _ = self._step(batch)
@@ -286,6 +316,27 @@ class AdmetLitModule(L.LightningModule):
         if gates is not None:
             self._gate_buffer.append(gates.detach())
         return loss
+
+    def predict_step(self, batch: Any, batch_idx: int) -> dict[str, Any]:  # noqa: ARG002
+        """Per-molecule outputs for the predictions record.
+
+        Returns the logit as well as the prediction: for a classifier they differ by a sigmoid,
+        and a calibration curve wants the logit. Targets are returned in the endpoint's own
+        units, the scaler already undone, so the file needs no knowledge of how it was trained.
+        """
+        _, prediction, target, mask, _ = self._step(batch)
+        logits = prediction.detach()
+        predicted = torch.sigmoid(logits) if self.head.is_classification else logits
+        truth = target.detach()
+        if not self.head.is_classification and self.target_std != 1.0:
+            predicted = predicted * self.target_std + self.target_mean
+            truth = truth * self.target_std + self.target_mean
+        return {
+            "logits": logits.reshape(-1),
+            "y_pred": predicted.reshape(-1),
+            "y_true": torch.where(mask.reshape(-1), truth.reshape(-1), torch.nan),
+            "smiles": list(batch.smiles),
+        }
 
     def _drain(
         self, buffer: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]

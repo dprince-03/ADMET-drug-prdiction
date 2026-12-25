@@ -129,3 +129,5 @@ Thumbs.db
 .claude/.runtime/
 # Auto-saved session state from the anchor-memory plugin — regenerated, never authored.
 .anchor/
+ml/results/predictions/
+ml/results/history.parquet
