@@ -54,6 +54,11 @@ dependencies = [
     "requests>=2.31,<3",
     "numpy>=1.26.4,<2",                 # upper bound inherited from PyTDC
     "scipy>=1.14",
+    # ── Reporting ─────────────────────────────────────────────────────────────
+    # Loss curves, the gate heatmap and the ablation grid (06-EVALUATION). Declared explicitly:
+    # MLflow pulls it in transitively, so it was importable without being a dependency, and the
+    # plots would have broken silently the day MLflow dropped it.
+    "matplotlib>=3.8",
     # ── Interface ─────────────────────────────────────────────────────────────
     "typer>=0.12",
     "rich>=13.9",

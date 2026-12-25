@@ -16,6 +16,7 @@ directory. That resolved file, plus the seed, is the complete description of the
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import typer
@@ -369,8 +370,90 @@ def train_model(
 # ── eval ──────────────────────────────────────────────────────────────────────────
 @eval_app.command("ablation")
 def eval_ablation() -> None:
-    """Run or resume the 550-run grid. A completed (dataset, config, seed) triple is skipped."""
-    raise NotImplementedError
+    """Run or resume the 1,320-run grid (06-EVALUATION section 4a).
+
+    Driven by `admet train model --model <config> --resume` per configuration, because each cell
+    is an ordinary training run and resume already skips completed (endpoint, seed, config)
+    triples. Kept as a thin pointer rather than a second runner, so there is one training path.
+    """
+    typer.echo(
+        "The grid runs as one `admet train model` sweep per configuration, all writing to the "
+        "same record:\n"
+        "\n  for model in xgboost dnn gnn gnn_lstm gnn_cnn fusion_all; do"
+        "\n    admet train model --dataset all --seeds 0,1,2,3,4 \\"
+        "\n      --model $model --resume --results results/ablation.parquet"
+        "\n  done\n"
+        "\n(`xgboost` is the separate `admet baseline` sweep.)"
+        "\nThen: admet eval plots --results results/ablation.parquet"
+    )
+
+
+@eval_app.command("plots")
+def eval_plots(
+    results: Path = typer.Option(
+        Path("results/ablation.parquet"), "--results", help="Training record to draw from."
+    ),
+    comparison: Path = typer.Option(
+        Path("results/leaderboard_comparison.csv"),
+        "--comparison",
+        help="Leaderboard comparison CSV, for the published-gap figure.",
+    ),
+    out_dir: Path = typer.Option(Path("results/figures"), "--out", help="Where figures go."),
+    tracking_uri: str = typer.Option(
+        "sqlite:///mlruns.db", "--tracking-uri", help="MLflow store, for loss curves."
+    ),
+    dataset: str = typer.Option("caco2_wang", "--dataset", help="Endpoint for the loss curves."),
+    model: str = typer.Option("fusion_all", "--model", help="Config for gates and loss curves."),
+) -> None:
+    """Draw the figures: loss curves, gate heatmap, ablation grid, published-gap."""
+    _configure_logging()
+    from admet.eval.plots import (
+        plot_ablation_grid,
+        plot_endpoint_comparison,
+        plot_gate_heatmap,
+        plot_loss_curves,
+        read_loss_history,
+    )
+
+    written: list[Path] = []
+    # Each figure is attempted independently: a record that does not yet hold gated runs should
+    # still yield the grid and the curves rather than aborting the whole command.
+    try:
+        histories = read_loss_history(
+            tracking_uri=tracking_uri, dataset=dataset, model=model, limit=6
+        )
+        if histories:
+            written.append(
+                plot_loss_curves(
+                    histories,
+                    out=out_dir / f"loss_{dataset}_{model}.png",
+                    title=f"Loss · {dataset} · {model}",
+                )
+            )
+        else:
+            typer.echo(f"no completed runs for {dataset}/{model}; skipping loss curves")
+    except (ValueError, FileNotFoundError, ImportError) as error:
+        typer.echo(f"loss curves skipped: {error}")
+
+    figures: list[tuple[str, Callable[[], Path]]] = [
+        ("ablation grid", lambda: plot_ablation_grid(results, out=out_dir / "ablation_grid.png")),
+        (
+            "gate heatmap",
+            lambda: plot_gate_heatmap(results, out=out_dir / "gate_heatmap.png", model=model),
+        ),
+        (
+            "published gap",
+            lambda: plot_endpoint_comparison(comparison, out=out_dir / "published_gap.png"),
+        ),
+    ]
+    for name, draw in figures:
+        try:
+            written.append(draw())
+        except (ValueError, FileNotFoundError, KeyError) as error:
+            typer.echo(f"{name} skipped: {error}")
+
+    for path in written:
+        typer.echo(f"wrote {path}")
 
 
 @eval_app.command("leaderboard")
