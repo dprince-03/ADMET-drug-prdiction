@@ -157,5 +157,35 @@ def test_endpoint_comparison_is_written(tmp_path: Path) -> None:
 def test_endpoint_comparison_refuses_a_file_without_gaps(tmp_path: Path) -> None:
     path = tmp_path / "comparison.csv"
     pd.DataFrame([{"dataset": "x"}]).to_csv(path, index=False)
-    with pytest.raises(ValueError, match="no relative_gap"):
+    with pytest.raises(ValueError, match="neither a gap_vs_same_class nor a relative_gap"):
         plot_endpoint_comparison(path, out=tmp_path / "gap.png")
+
+
+def test_endpoint_comparison_reads_the_column_leaderboard_actually_writes(
+    tmp_path: Path,
+) -> None:
+    """`admet eval leaderboard` writes `gap_vs_same_class`; this plot read `relative_gap`.
+
+    Nothing produced that name, so the published-gap figure skipped every time it was asked for
+    and said so in one line among the others. A figure the docs reference and nothing can draw is
+    a missing result, not a warning.
+    """
+    path = tmp_path / "comparison.csv"
+    pd.DataFrame(
+        [
+            {"dataset": "caco2_wang", "metric": "mae", "gap_vs_same_class": 0.126},
+            {"dataset": "hia_hou", "metric": "roc-auc", "gap_vs_same_class": -0.004},
+        ]
+    ).to_csv(path, index=False)
+    out = plot_endpoint_comparison(path, out=tmp_path / "gap.png")
+    assert out.is_file() and out.stat().st_size > 1000
+
+
+def test_endpoint_comparison_plots_a_shortfall_as_behind_not_ahead() -> None:
+    """The two sides disagreed on the sign, so every win would have been coloured red.
+
+    `_relative_gap` returns how far SHORT we are, positive meaning worse. The figure's axis and
+    colours read positive as ahead. The plot inverts; this pins that it still does.
+    """
+    source = Path("src/admet/eval/plots.py").read_text(encoding="utf-8")
+    assert "gaps = -frame[column].to_numpy(dtype=float) * 100.0" in source

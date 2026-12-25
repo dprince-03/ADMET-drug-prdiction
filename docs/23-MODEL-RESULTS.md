@@ -291,3 +291,98 @@ ADR-0014 keeps the from-scratch and self-supervised rows so the gap to MiniMol m
 on pretraining scale. That gap is now confounded: our stage-1 corpus (ZINC, 249,413 molecules) was
 never screened against the test splits either, and MiniMol's was. The comparison is still worth
 reporting, but it is a comparison of two differently-screened pipelines, not a clean scale axis.
+
+---
+
+## MiniMol, all 22 endpoints, 5 seeds
+
+110 runs, complete. `ml/results/minimol.parquet`, per-epoch history in `history.parquet`,
+per-molecule predictions in `predictions/`, run records with embedding provenance in
+`runs.parquet`. Figures: `ablation_grid.png`, `published_gap.png`,
+`loss_bioavailability_ma_minimol.png`.
+
+Third-party pretrained weights (ADR-0014). Every row below is a MiniMol result and is labelled
+`regime=minimol` in the record — **not** `scratch`, which would have placed it on the wrong side
+of the very axis the from-scratch and stage-1 configurations were kept to measure.
+
+The head is 231,169 trainable parameters on frozen 512-dimensional vectors. The encoder is not
+fine-tuned and cannot be through cached embeddings.
+
+### Against our own configurations
+
+| MiniMol beats | |
+|---|---|
+| **from-scratch GNN** | **11 / 11** endpoints where both exist |
+| tuned XGBoost | 15 / 22 |
+| DNN (ECFP4 + descriptors) | 7 / 11 |
+
+The first row is the one ADR-0014 was reversed to obtain, and it is unambiguous: on every
+endpoint where both were run, the foundation-model representation beats the graph encoder we
+trained ourselves. The second row is the honest qualifier — a tuned gradient-boosted tree on
+fingerprints still wins 7 of 22, so this is an improvement, not a rout.
+
+Largest gains over XGBoost: `half_life_obach` 0.545 vs 0.183 spearman, `vdss_lombardo` 0.619 vs
+0.525, `cyp2c9_substrate` 0.422 vs 0.317, `dili` 0.930 vs 0.867.
+
+### Against the published leaderboard
+
+**21 / 22 endpoints within 15% of the published same-class figure.** Median shortfall against the
+rank-1 entry is 5.1%; 16 of 22 are within 10% of rank 1, and two endpoints beat it
+(`clearance_hepatocyte_az` 0.540 vs 0.536, `ppbr_az` 7.294 vs 7.440).
+
+On the seven endpoints where **MiniMol itself is the published rank-1 entry**, this is a
+reproduction test rather than a comparison — their paper also feeds the embeddings to a simple
+MLP, which is what this config does:
+
+| endpoint | metric | ours | MiniMol published | difference |
+|---|---|---:|---:|---:|
+| hia_hou | roc-auc | 0.9883 | 0.993 | −0.005 |
+| bbb_martins | roc-auc | 0.9117 | 0.924 | −0.012 |
+| dili | roc-auc | 0.9297 | 0.956 | −0.026 |
+| solubility_aqsoldb | mae | 0.7670 | 0.741 | +0.026 |
+| lipophilicity_astrazeneca | mae | 0.4796 | 0.456 | +0.024 |
+| cyp2c9_substrate_carbonmangels | pr-auc | 0.4218 | 0.474 | −0.052 |
+| **bioavailability_ma** | roc-auc | **0.6783** | **0.942** | **−0.264** |
+
+Six of seven reproduce within 0.052. That is the pipeline validating itself end to end — the
+featuriser, the fold machinery, the head and the metric all agree with an independent
+implementation of the same idea.
+
+`caco2_wang` is worth noting separately: MiniMol's own published entry there is **0.350 MAE**
+(rank 15), and this reproduction gets **0.3085** — better than their reported figure.
+
+### The one endpoint that fails, and what it is not
+
+`bioavailability_ma` is short by 26.1% against same-class and is the only endpoint outside
+tolerance. Before reporting it as a model result, three things were checked:
+
+1. **It is not a transcription error.** The TDC page was re-read: MiniMol is rank 1 at
+   0.942 ± 0.002, and the *entire* 20-row leaderboard spans 0.818 (Basic ML) to 0.942. Our 0.678
+   sits below the worst published entry.
+2. **It is not a split deviation.** Our test split was compared against TDC's official
+   `test.csv`: 128 molecules both sides, canonical SMILES sets **identical**, test label mean
+   0.7578 both sides, and zero TDC test molecules present in our train_val. CLAUDE.md §2 holds.
+3. **It is not one model misbehaving.** XGBoost gets 0.696, the DNN 0.706, MiniMol 0.678. Three
+   independent model classes on the official split agree within 0.03 of each other and all sit
+   ~0.12 below the lowest published number.
+
+**The leading hypothesis is our validation fold, not our model.** The per-seed record shows
+447 train / 64 val, with 77% of labels positive — about 15 negatives in the validation fold.
+Validation AUROC across seeds runs 0.589, 0.709, 0.751, 0.776, 0.862, and the selected epoch runs
+1, 6, 7, 13, 14. Model selection and early stopping are being driven by noise on fifteen negative
+examples. Published methods on this endpoint may cross-validate over `train_val` rather than hold
+out a single small fold, which would be a protocol difference rather than a modelling one.
+
+That is a hypothesis with a clear test (cross-validated model selection within `train_val`, test
+still touched once), not a conclusion. The alternative — that this endpoint's published numbers
+do not reproduce — is also live, and there are two 2026 audits of reproducibility and leakage in
+these specific leaderboards worth reading before either is asserted. **Neither claim is made
+here.** What is established is that the gap is not our split, not our metric and not one model.
+
+### Reading caveats carried from the overlap measurement
+
+`bioavailability_ma` has 87.5% exact-key overlap with the unfiltered corpus and `dili` 78.1%.
+MiniMol's authors removed ADMET test molecules before pretraining, so these are not leak claims —
+but they are the endpoints where a surprisingly strong number would warrant the check from
+CLAUDE.md's "when you are unsure" rule. In the event, `bioavailability_ma` came in *low*, not
+high, which is the opposite of a contamination signature.

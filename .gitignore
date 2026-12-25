@@ -129,6 +129,9 @@ Thumbs.db
 .claude/.runtime/
 # Auto-saved session state from the anchor-memory plugin — regenerated, never authored.
 .anchor/
-ml/results/predictions/
-ml/results/history.parquet
+# Per-molecule predictions and per-epoch history ARE committed, on the project owner's
+# instruction: "save every result from the models and algorithms no matter how large they are in
+# size or volume", and "i want everything logged not just the prediction files". They were
+# ignored here on a size assumption that was never checked -- 6.3 MB and 208 KB for the full
+# 110-run MiniMol sweep. Checkpoints remain excluded by *.ckpt: weights never go in, records do.
 .venv-minimol/

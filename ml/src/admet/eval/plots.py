@@ -309,11 +309,27 @@ def plot_endpoint_comparison(
     is ahead, and the direction has already been accounted for.
     """
     frame = pd.read_csv(comparison)
-    if "relative_gap" not in frame.columns:
-        raise ValueError(f"{comparison} has no relative_gap column")
+    # `admet eval leaderboard` writes `gap_vs_same_class`; this function read `relative_gap`, a
+    # name nothing produces, so the figure silently skipped every time it was asked for.
+    # `relative_gap` is still accepted for comparison files written before the names were
+    # reconciled.
+    column = next(
+        (name for name in ("gap_vs_same_class", "relative_gap") if name in frame.columns),
+        None,
+    )
+    if column is None:
+        raise ValueError(
+            f"{comparison} has neither a gap_vs_same_class nor a relative_gap column; "
+            "regenerate it with `admet eval leaderboard`"
+        )
 
-    frame = frame.dropna(subset=["relative_gap"]).sort_values("relative_gap")
-    gaps = frame["relative_gap"].to_numpy(dtype=float) * 100.0
+    frame = frame.dropna(subset=[column]).sort_values(column, ascending=False)
+    # SIGN FLIP, and the reason for it. `_relative_gap` returns how far SHORT of the published
+    # figure we are, so positive means worse there. This figure's axis, colours and docstring all
+    # read positive as ahead. Plotting the column unflipped would have coloured every shortfall
+    # green and every win red -- which is why the sign is inverted here rather than in the table,
+    # where "shortfall" is the more natural reading for a gate.
+    gaps = -frame[column].to_numpy(dtype=float) * 100.0
     colours = ["#2e7d32" if gap >= 0 else "#c62828" for gap in gaps]
 
     fig, ax = plt.subplots(figsize=(7.5, 0.32 * len(frame) + 1.8))

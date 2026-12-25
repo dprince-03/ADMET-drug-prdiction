@@ -92,3 +92,14 @@ def test_append_parquet_creates_then_appends(tmp_path: Path) -> None:
     append_parquet(pd.DataFrame([{"epoch": 0}]), path)
     append_parquet(pd.DataFrame([{"epoch": 1}]), path)
     assert list(pd.read_parquet(path).epoch) == [0, 1]
+
+
+def test_minimol_runs_are_not_recorded_as_scratch() -> None:
+    """`scratch` means the encoder started random. MiniMol's never does.
+
+    ADR-0014 kept the from-scratch and stage-1 rows so the gap to MiniMol measures the return on
+    pretraining scale. Filing MiniMol under `scratch` would put it on the wrong side of that axis
+    and quietly answer the question the configurations exist to ask.
+    """
+    source = Path("src/admet/training/loop.py").read_text(encoding="utf-8")
+    assert 'regime = "minimol" if "minimol" in module.branches else "scratch"' in source

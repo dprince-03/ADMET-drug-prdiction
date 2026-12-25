@@ -1,0 +1,23 @@
+dataset,metric,ours,ours_std,published_top,published_same_class,same_class_method,same_class_is_tree,gap_vs_same_class,within_tolerance
+ames,roc-auc,0.8417,0.0049,0.871,0.823,RDKit2D + MLP (DeepPurpose),False,-0.0228,True
+bbb_martins,roc-auc,0.9117,0.0163,0.924,0.908,Lantern RADR Random Forest,True,-0.0041,True
+bioavailability_ma,roc-auc,0.6783,0.0296,0.942,0.918,RDKit2D + MLP (DeepPurpose),False,0.2612,False
+caco2_wang,mae,0.3085,0.0118,0.256,0.274,XG Boost,True,0.1259,True
+clearance_hepatocyte_az,spearman,0.5398,0.0244,0.536,0.382,RDKit2D + MLP (DeepPurpose),False,-0.4131,True
+clearance_microsome_az,spearman,0.5872,0.0139,0.63,0.625,RFStacker,True,0.0606,True
+cyp2c9_substrate_carbonmangels,pr-auc,0.4218,0.0164,0.474,0.437,Random Forest,True,0.0349,True
+cyp2c9_veith,pr-auc,0.8163,0.0066,0.859,0.767,ColorRefinement + Weighted Ensemble LGBM,True,-0.0642,True
+cyp2d6_substrate_carbonmangels,pr-auc,0.6731,0.027,0.736,0.677,RDKit2D + MLP (DeepPurpose),False,0.0058,True
+cyp2d6_veith,pr-auc,0.6866,0.0082,0.79,0.616,RDKit2D + MLP (DeepPurpose),False,-0.1147,True
+cyp3a4_substrate_carbonmangels,roc-auc,0.6395,0.0194,0.667,0.639,RDKit2D + MLP (DeepPurpose),False,-0.0008,True
+cyp3a4_veith,pr-auc,0.867,0.0027,0.916,0.829,RDKit2D + MLP (DeepPurpose),False,-0.0458,True
+dili,roc-auc,0.9297,0.0119,0.956,0.875,RDKit2D + MLP (DeepPurpose),False,-0.0625,True
+half_life_obach,spearman,0.5454,0.0561,0.576,0.329,Morgan + MLP (DeepPurpose),False,-0.6578,True
+herg,roc-auc,0.8408,0.0197,0.88,0.841,RDKit2D + MLP (DeepPurpose),False,0.0003,True
+hia_hou,roc-auc,0.9883,0.0043,0.993,0.988,RFStacker,True,-0.0003,True
+ld50_zhu,mae,0.6204,0.0244,0.552,0.588,MACCS keys + autoML,False,0.0551,True
+lipophilicity_astrazeneca,mae,0.4796,0.0102,0.456,0.574,RDKit2D + MLP (DeepPurpose),False,-0.1645,True
+pgp_broccatelli,roc-auc,0.9275,0.0163,0.938,0.918,RDKit2D + MLP (DeepPurpose),False,-0.0104,True
+ppbr_az,mae,7.2941,0.2052,7.44,7.44,Gradient Boost,True,-0.0196,True
+solubility_aqsoldb,mae,0.767,0.0139,0.741,0.827,RDKit2D + MLP (DeepPurpose),False,-0.0726,True
+vdss_lombardo,spearman,0.6187,0.0202,0.713,0.561,RDKit2D + MLP (DeepPurpose),False,-0.1029,True

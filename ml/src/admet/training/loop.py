@@ -197,7 +197,13 @@ def train_one(
     )
 
     # ---- stage-1 transfer -------------------------------------------------------------
-    regime = "scratch"
+    # `scratch` means the encoder started from random weights. The MiniMol branch never does:
+    # its representation is third-party pretrained (ADR-0014), and only the head on top is
+    # trained here. Recording those rows as `scratch` would put them on the wrong side of the
+    # very axis the from-scratch and stage-1 configurations were kept to measure -- the return on
+    # pretraining scale -- and ADR-0014 requires every MiniMol result labelled as such in every
+    # table. The branch column says it too, but `regime` is what the grid groups by.
+    regime = "minimol" if "minimol" in module.branches else "scratch"
     if stage1_dir is not None:
         from admet.stage1.train import load_stage1_encoder
 
