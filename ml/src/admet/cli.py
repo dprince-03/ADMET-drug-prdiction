@@ -491,9 +491,42 @@ def eval_leaderboard(
 
 
 @eval_app.command("report")
-def eval_report() -> None:
-    """Regenerate figures and tables. Never edited by hand (R-6)."""
-    raise NotImplementedError
+def eval_report(
+    results: Path = typer.Option(Path("results/ablation.parquet"), "--results"),
+    baseline: Path = typer.Option(Path("results/baseline.parquet"), "--baseline"),
+    model: str = typer.Option(None, "--model", help="One configuration. Default: all present."),
+    regime: str = typer.Option("scratch", "--regime"),
+    out: Path = typer.Option(None, "--out", help="Write markdown here instead of stdout."),
+) -> None:
+    """Regenerate tables from the committed records. Never edited by hand (R-6)."""
+    _configure_logging()
+    from admet.eval.report import compare_to_baseline, gate_table, markdown_table
+
+    if not results.exists():
+        typer.echo(f"no training record at {results}; nothing to report yet")
+        raise typer.Exit(code=1)
+
+    import pandas as pd
+
+    frame = pd.read_parquet(results)
+    models = [model] if model else sorted(frame["model"].unique())
+
+    sections: list[str] = []
+    for name in models:
+        comparison = compare_to_baseline(results, baseline, model=name, regime=regime)
+        sections.append(markdown_table(comparison, title=f"{name} ({regime}) vs XGBoost control"))
+        sections.append("")
+
+    gates = gate_table(results, model=model or "fusion_all")
+    sections.extend([gates, ""])
+
+    text = "\n".join(sections)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+        typer.echo(f"wrote {out}")
+    else:
+        typer.echo(text)
 
 
 # ── feasibility ───────────────────────────────────────────────────────────────────

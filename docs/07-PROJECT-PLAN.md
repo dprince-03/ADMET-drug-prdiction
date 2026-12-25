@@ -7,6 +7,23 @@ blamed on the model in phase 4.
 No calendar dates — the schedule depends on hours per week, which is still open. Effort estimates
 assume prior PyTorch familiarity; add roughly 50% if PyTorch Geometric is new.
 
+## Status, 2026-12-25
+
+| Phase | Code | Results | Gate |
+|---|---|---|---|
+| 1 Data pipeline | complete | 22 endpoints cleaned, featurised, 5 seeds | **9/9 PASS** |
+| 2 Baseline | complete | untuned 22/22; tuned 11/22 and running | **18/22 within 15%** |
+| 3 GNN | complete | sweep running | pending the sweep |
+| 4 Other branches | complete | in the grid, queued | pending |
+| 5 Fusion + stage-1 | code complete, untrained | corpus built; objectives verified at chance | pending |
+| 6 Serving | export + service complete | scoring stub needs a release | — |
+| Feasibility | not started | blocked on USPTO-50k | — |
+
+"Code complete" means written, type-checked, unit-tested and smoke-trained — not that the
+reported experiment has been run. The ablation grid needs ~37 h of wall-clock for the scratch
+regime alone ([21-STRATEGY](21-STRATEGY.md) §8), so results arrive well after the code does, and
+the two are tracked separately here on purpose.
+
 ---
 
 ## Phase 1 — Data pipeline

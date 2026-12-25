@@ -224,8 +224,23 @@ Roughly two to three weeks part-time on top of the existing plan: build the ZINC
 three stage-1 objectives, train them overnight, then run the stage-1-versus-scratch ablation.
 
 The ablation grid doubles: every configuration runs with and without stage-1, so 6 configurations ×
-2 regimes × 22 endpoints × 5 seeds = **1,320 runs**. Most runs are minutes, so this is an overnight
-job, not a new hardware requirement.
+2 regimes × 22 endpoints × 5 seeds = **1,320 runs**.
+
+> **Measured, 2026-12-25 — this is not an overnight job.** The estimate above was written before
+> anything had been timed. On the project's hardware (RTX 3050/3060, 16 cores) a `gnn` run on
+> `ames` takes ~3.5 minutes at 300 max epochs with early-stopping patience 30. Scaled across the
+> 22 endpoints by molecule count, that is ~3.2 h for one GNN-class configuration, and the image
+> configurations cost two to three times more because the CNN reads a 224×224 depiction:
+>
+> | | scratch | both regimes |
+> |---|---|---|
+> | Estimated wall-clock | **~37 h** | **~74 h** |
+>
+> Three days of continuous compute, not one night. Most of each run is spent *after* its best
+> epoch, serving out the 30-epoch patience, which is inherent to the protocol rather than a
+> waste to optimise away. The practical consequence is that the grid runs in configuration
+> priority order and partial results are reported as partial, not that the hardware is
+> inadequate.
 
 ## 9. Rules
 

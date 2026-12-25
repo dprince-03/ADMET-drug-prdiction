@@ -90,7 +90,15 @@ The `stage1` axis is the project's research question ([21-STRATEGY](21-STRATEGY.
 reported in both directions.
 
 Output: `ml/results/ablation.parquet`, with columns
-`dataset, config, regime, seed, metric_name, value, n_train, n_test, runtime_s`.
+`dataset, model, regime, seed, metric, test_score, val_score, n_train, n_test, epochs_run,
+best_epoch, params, gates, git_sha`. The identity of a row is
+`(dataset, seed, model, regime)` — all four, so writing one configuration cannot overwrite
+another's rows.
+
+**Cost.** ~37 h of wall-clock for the scratch regime and ~74 h for both, measured on this
+hardware; see [21-STRATEGY](21-STRATEGY.md) §8. Configurations are therefore run in priority
+order — `gnn`, `dnn`, `gnn_lstm`, then the image configurations — and a partial grid is reported
+as partial rather than held back.
 
 The headline table in the write-up is this grid, collapsed to mean ± std, with the winner per row
 marked. A model that loses to XGBoost on an endpoint is shown as losing on that endpoint.
