@@ -320,10 +320,17 @@ def train_model(
         import pandas as pd
 
         existing = pd.read_parquet(results)
+        # Keyed on the model too. Without it, once one configuration had filled
+        # ablation.parquet every later configuration would skip all 110 runs as "already
+        # recorded" and the grid would hold a single config while appearing complete.
         already_done = {
-            (str(row["dataset"]), int(row["seed"])) for row in existing.to_dict("records")
+            (str(row["dataset"]), int(row["seed"]))
+            for row in existing.to_dict("records")
+            if str(row.get("model", model)) == model
         }
-        typer.echo(f"resuming: {len(already_done)} (endpoint, seed) pair(s) already recorded")
+        typer.echo(
+            f"resuming {model}: {len(already_done)} (endpoint, seed) pair(s) already recorded"
+        )
 
     for name in names:
         rows = []
