@@ -1,0 +1,16 @@
+{
+  "objective": "gnn",
+  "corpus": "../data/zinc/corpus.parquet",
+  "corpus_size": 249413,
+  "n_train": 244425,
+  "n_val": 4988,
+  "epochs": 30,
+  "best_val_loss": 0.12364157289266586,
+  "final_train_loss": 0.04388468340039253,
+  "batch_size": 256,
+  "seed": 0,
+  "git_sha": "7cc0e9506b2cf37063e13c3a5ab9edefd59baa28c1ec758ce9818bbf5f330ed6-dirty",
+  "created": "2026-12-25T13:09:45+00:00",
+  "checkpoint": "/home/d-prince/Desktop/Dev/Projects/Personal/ADMET-drug-prdiction/ml/artifacts/stage1/gnn.ckpt",
+  "note": "Trained by this project on unlabelled structures. No third-party weights (ADR-0014). Stage-1 loss is a training signal, not a reported result."
+}
