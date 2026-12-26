@@ -16,6 +16,46 @@ from admet.eval.metrics import direction
 logger = logging.getLogger(__name__)
 
 
+#: What identifies one run. `write_results` keys on these four, and so does every table built
+#: from the merged record. A key is unique or the record is ambiguous -- see `_reject_collisions`.
+RUN_IDENTITY = ("dataset", "seed", "model", "regime")
+
+#: Column added while merging so a collision can name the files that caused it, then dropped.
+_SOURCE = "_source_file"
+
+
+def _reject_collisions(merged: pd.DataFrame) -> None:
+    """Halt if two rows claim the same run.
+
+    Identity lives in the COLUMNS, not the filename. On 2026-12-26 the pre-gate-fix `gnn_lstm`
+    record was renamed to `ablation_gnn_lstm_pregate.parquet` on the assumption that the new name
+    separated it from the post-fix runs. It did not: both files still said
+    `model=gnn_lstm, regime=scratch`, so the merged table carried ten rows for five seeds and
+    `summarise_runs` would have averaged a gate-collapsed run with a fixed one and reported a
+    number that described neither condition. Renaming a file changes nothing a reader sees.
+
+    So the reader refuses an ambiguous record instead of averaging across it. A configuration
+    that is a different experimental condition gets a distinct `regime`.
+    """
+    keys = [column for column in RUN_IDENTITY if column in merged.columns]
+    if not keys:
+        return
+    collisions = merged[merged.duplicated(subset=keys, keep=False)]
+    if collisions.empty:
+        return
+
+    detail = []
+    for key, group in collisions.groupby(keys, sort=True):
+        values = key if isinstance(key, tuple) else (key,)
+        where = ", ".join(sorted(str(name) for name in group.get(_SOURCE, pd.Series(["?"]))))
+        detail.append(f"  {dict(zip(keys, values, strict=True))} <- {where}")
+    raise ValueError(
+        f"{len(collisions)} row(s) share a run identity {tuple(keys)}. Two experimental "
+        "conditions are wearing one label, and averaging them would report neither. Give one of "
+        "them a distinct `regime`.\n" + "\n".join(detail[:20])
+    )
+
+
 def read_runs(path: Path) -> pd.DataFrame:
     """Read a training record: one parquet, or a directory of per-configuration parquets.
 
@@ -23,17 +63,27 @@ def read_runs(path: Path) -> pd.DataFrame:
     file -- two runs finishing together would have the second silently overwrite the first's row.
     Each configuration therefore owns its own file, and they are merged only for reading, which
     no process does while writing.
+
+    Refuses a record in which one run appears twice (`test_read_runs_refuses_a_record_that_claims
+    _one_run_twice`), because the tables built from it average over the duplicates silently.
     """
     path = Path(path)
     if path.is_dir():
         files = sorted(path.glob("ablation_*.parquet"))
         if not files:
             raise FileNotFoundError(f"no ablation_*.parquet under {path}")
-        frames = [pd.read_parquet(file) for file in files]
+        frames = []
+        for file in files:
+            frame = pd.read_parquet(file)
+            frame[_SOURCE] = file.name
+            frames.append(frame)
         merged = pd.concat(frames, ignore_index=True)
+        _reject_collisions(merged)
         logger.info("merged %d configuration file(s): %d rows", len(files), len(merged))
-        return merged
-    return pd.read_parquet(path)
+        return merged.drop(columns=[_SOURCE])
+    frame = pd.read_parquet(path)
+    _reject_collisions(frame)
+    return frame
 
 
 def merge_to(path: Path, out: Path) -> Path:
