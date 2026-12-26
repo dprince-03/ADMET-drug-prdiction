@@ -557,6 +557,12 @@ def eval_applicability(
     ),
     seed: int = typer.Option(0, "--seed", help="Which fold to calibrate from."),
     sample: int = typer.Option(2000, "--sample", help="Molecules to sample per endpoint."),
+    allow_missing: bool = typer.Option(
+        False,
+        "--allow-missing",
+        help="Exit 0 even if some endpoints could not be calibrated. Without it, a skipped "
+        "endpoint fails the command.",
+    ),
 ) -> None:
     """Calibrate each endpoint's applicability-domain thresholds (ADR-0010).
 
@@ -568,6 +574,7 @@ def eval_applicability(
 
     from admet.data.prepare import load_fold
     from admet.eval.applicability import calibrate, save_thresholds
+    from admet.training.artefacts import check_artefacts
 
     datasets = sorted(path.stem for path in processed_dir.glob("*.parquet"))
     thresholds: dict[str, dict[str, float]] = {}
@@ -590,10 +597,27 @@ def eval_applicability(
             logging.getLogger(__name__).warning("%s skipped: %s", dataset, error)
             skipped.append(dataset)
 
+    # Calibrating nothing must not look like calibrating everything. Writing `{}` here is worse
+    # than writing nothing: `serve/app.py` warns only when the file is ABSENT, so an empty file
+    # loads as zero thresholds while the service believes it has them, and every molecule is
+    # served with no domain verdict and no warning. Found on 2026-12-26 by the CLI smoke tests,
+    # the third command that session with the same shape of defect.
+    if not thresholds:
+        typer.echo(
+            f"NOT WRITTEN -- no endpoint could be calibrated from {processed_dir} "
+            f"and {featurised_dir}"
+        )
+        if skipped:
+            typer.echo(f"skipped {len(skipped)}: {', '.join(skipped)}")
+        raise typer.Exit(code=1)
+
     save_thresholds(thresholds, out)
+    check_artefacts({"the applicability thresholds": out}, context="eval applicability")
     typer.echo(f"calibrated {len(thresholds)} endpoint(s) -> {out}")
     if skipped:
         typer.echo(f"skipped {len(skipped)}: {', '.join(skipped)}")
+        if not allow_missing:
+            raise typer.Exit(code=1)
 
 
 @eval_app.command("report")
