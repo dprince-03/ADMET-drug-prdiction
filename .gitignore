@@ -18,6 +18,12 @@ ml/artifacts/checkpoints/
 ml/artifacts/stage1/*.ckpt
 ml/artifacts/stage1/*_vocab.json
 !ml/artifacts/stage1/*_card.json
+# Retrosynthesis (feasibility) checkpoints: 287 MB per epoch-best at hidden_size 512. Same rule.
+# The vocabulary is fitted on the train split and is regenerable from the corpus.
+ml/artifacts/feasibility/*.ckpt
+ml/artifacts/feasibility/checkpoints/
+ml/artifacts/feasibility/vocab.json
+!ml/artifacts/feasibility/*_card.json
 # The MLflow run store. Regenerable, and it grows without bound across sweeps.
 ml/mlruns.db
 ml/mlruns/

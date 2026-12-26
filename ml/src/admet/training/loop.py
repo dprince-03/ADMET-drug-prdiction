@@ -321,8 +321,32 @@ def train_one(
             },
         )
 
+    # A FLOOR ON EPOCHS. Its only job is to guarantee a run outlasts the gate warmup: a run that
+    # stopped inside the hold would report a model whose gate never trained at all, and the hold
+    # is new, so nothing else guarantees it.
+    #
+    # It is NOT guarding the `caco2_wang` seed-2 case, which was misdiagnosed on 2026-12-26 from
+    # the wrong column. Seed 2's BEST epoch was 8; it ran 39. With `patience: 30` a run cannot
+    # stop before about epoch 31, so there was never a short run to prevent -- the minimum
+    # `epochs_run` across the whole probe was 39. A floor chosen to stop runs ending at 8 would
+    # have been machinery against a failure the existing patience already precludes.
+    #
+    # Skipped entirely when `max_epochs` is passed: that is the cross-validation refit, which must
+    # run EXACTLY the selected epoch count and has early stopping off by construction.
+    min_epochs = int(trainer_cfg.get("min_epochs", 0))
+    if max_epochs is None:
+        warmup = module.fusion.gate_warmup_epochs if module.fusion is not None else 0
+        if warmup > min_epochs:
+            logger.info(
+                "min_epochs raised %d -> %d: a run must outlast the gate warmup", min_epochs, warmup
+            )
+            min_epochs = warmup
+    else:
+        min_epochs = 0
+
     trainer = L.Trainer(
         max_epochs=int(trainer_cfg.get("max_epochs", 100)) if max_epochs is None else max_epochs,
+        min_epochs=min_epochs,
         accelerator=str(trainer_cfg.get("accelerator", "auto")),
         devices=trainer_cfg.get("devices", 1),
         precision=trainer_cfg.get("precision", 32),

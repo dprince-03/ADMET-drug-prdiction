@@ -37,7 +37,15 @@ gate_enabled: true
 # branch_dropout: drop each path at random per molecule, at least one always surviving, so the
 #   trunk cannot come to depend on one path exclusively.
 branch_dropout: 0.1
-# gate_entropy_weight: penalty on `log 2 - H(gate)`, zero at 0.5 and maximal at saturation.
+# gate_entropy_weight: penalty on `log 2 - H(batch-mean gate)` -- LOAD BALANCING. Zero when a
+#   path is used on half the batch on average, maximal when it is used on all of it or none.
+#   Reparameterised 2026-12-27. It was `log 2 - mean_i H(g_i)`, the mean over samples of each
+#   MOLECULE's own entropy, which is maximised when every molecule sits at 0.5 -- so raising the
+#   weight would have flattened the per-molecule routing that four of five caco2_wang seeds were
+#   doing well (p90-p10 spreads of 0.37 to 0.91) in order to damp the one that collapsed. The
+#   batch-mean form constrains the average and leaves each molecule free to route sharply, which
+#   is the whole point of a per-sample gate. The weight is UNCHANGED at 0.01: the form was wrong,
+#   not the strength.
 gate_entropy_weight: 0.01
 # gate_logit_penalty: `mean(z^2)` on the gate logits. The entropy term's gradient vanishes at
 #   full saturation (`dH/dz = -z*g(1-g)`, and `g(1-g)` is ~2e-9 at z=20), so it can prevent a
@@ -56,6 +64,16 @@ global_gate: true
 # worse still: these are logits, so decaying toward 0 is a standing prior of sigmoid(0) = 0.5,
 # pulling against the very signal being measured.
 gate_lr_scale: 10.0
+# gate_warmup_epochs: hold every gate at 0.5 for this many epochs, then release. The gate network
+#   still trains during the hold, but only from the two penalties above, so it is released from
+#   0.5 rather than from wherever it drifted. Prevention rather than cure, because cure is not
+#   available: caco2_wang seed 2 pinned the graph branch for EVERY molecule, peaked at epoch 8,
+#   then ran 31 more epochs without recovering -- the entropy gradient vanishes at saturation, so
+#   once a gate is pinned more epochs do not unpin it. Five epochs is the shortest hold that
+#   covers the window in which that collapse formed, and leaves 34 to 79 epochs of gate training
+#   at the run lengths measured (39 to 84). `training/loop.py` floors min_epochs at this value so
+#   a run cannot end inside the hold.
+gate_warmup_epochs: 5
 
 
 # ── Prediction head ──────────────────────────────────────────────────────────────

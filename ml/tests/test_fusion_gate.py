@@ -337,3 +337,180 @@ def test_the_higher_rate_actually_moves_the_global_gate_off_a_half() -> None:
     moved = torch.sigmoid(module.fusion.global_gate_logits.detach())
     assert (moved - 0.5).abs().max() > 0.01, f"global gate barely moved: {moved.tolist()}"
     assert moved[0] > 0.5 > moved[1], "the two paths should move in opposite directions"
+
+
+# ── Load balancing: the batch mean, not the molecule (2026-12-27) ─────────────────────────────
+#
+# The 26 tests above all passed under BOTH entropy formulations, which is why the wrong one
+# survived review. `log 2 - mean_i H(g_i)` is maximised when every molecule sits at 0.5, so
+# raising its weight flattens per-molecule routing. `log 2 - H(mean_i g_i)` constrains only the
+# average. The tests below are the ones that can tell them apart: they turn on a batch in which
+# every individual gate is saturated while the batch mean sits at one half.
+
+
+def _gate_driven_by_first_feature(fusion: GatedFusion, magnitude: float = 10.0) -> None:
+    """Wire the gate so its output is decided by feature 0, to build a controlled split batch."""
+    with torch.no_grad():
+        fusion.gate.weight.zero_()
+        fusion.gate.weight[:, 0] = magnitude
+        fusion.gate.bias.zero_()
+
+
+def _split_batch(batch: int = 32) -> dict[str, torch.Tensor]:
+    """Half the molecules drive the gate hard open, half hard shut. Batch mean: one half."""
+    features = _features(batch)
+    for tensor in features.values():
+        tensor.zero_()
+    sign = torch.cat([torch.ones(batch // 2), -torch.ones(batch - batch // 2)])
+    features["gnn"][:, 0] = sign
+    return features
+
+
+def test_a_split_batch_is_not_penalised_though_every_molecule_is_saturated() -> None:
+    """THE discriminating test. Per-sample entropy would score this at the maximum, log 2."""
+    fusion = _fusion()
+    _gate_driven_by_first_feature(fusion)
+
+    out = fusion(_split_batch())
+
+    assert out.gates.min() < 0.001, "half the batch should be hard shut"
+    assert out.gates.max() > 0.999, "half the batch should be hard open"
+    assert out.gates.mean(dim=0).allclose(torch.tensor(0.5), atol=0.01)
+    assert float(out.entropy_penalty) < 0.01, (
+        f"a balanced batch of sharply routed molecules must not be penalised, "
+        f"got {float(out.entropy_penalty):.4f}; under per-sample entropy this would be ~{MAX_ENTROPY:.3f}"
+    )
+
+
+def test_a_batch_that_leans_one_way_is_penalised() -> None:
+    """The complement: same sharpness, unbalanced mean, real penalty."""
+    fusion = _fusion()
+    _gate_driven_by_first_feature(fusion)
+    features = _split_batch()
+    features["gnn"][:, 0] = 1.0  # every molecule drives the gate open
+
+    out = fusion(features)
+
+    assert out.gates.mean() > 0.99
+    assert float(out.entropy_penalty) > 0.6, (
+        f"a batch using one setting for every molecule is a collapse, "
+        f"got {float(out.entropy_penalty):.4f}"
+    )
+
+
+def test_the_entropy_gradient_reaches_a_sharp_molecule_only_through_the_batch_mean() -> None:
+    """At a batch mean of 0.5, dH/dp is exactly 0, so no individual molecule is pushed anywhere."""
+    fusion = _fusion()
+    _gate_driven_by_first_feature(fusion)
+
+    fusion(_split_batch()).entropy_penalty.backward()
+    balanced = fusion.gate.weight.grad.abs().max().item()
+
+    fusion.zero_grad()
+    features = _split_batch()
+    features["gnn"][:, 0] = 1.0
+    fusion(features).entropy_penalty.backward()
+    leaning = fusion.gate.weight.grad.abs().max().item()
+
+    assert balanced < 1e-5, f"a balanced batch should exert no entropy gradient, got {balanced:.2e}"
+    assert leaning > balanced, "an unbalanced batch must be pushed back towards balance"
+
+
+def test_the_entropy_weight_was_not_raised_to_compensate() -> None:
+    """Pinned: the form was wrong, not the strength. A raised weight would flatten routing."""
+    from pathlib import Path
+
+    import yaml
+
+    for name in ("cnn", "fusion_all", "gnn_cnn", "gnn_lstm"):
+        config = yaml.safe_load(Path(f"configs/model/{name}.yaml").read_text())
+        assert config["gate_entropy_weight"] == 0.01, name
+
+
+# ── Warmup: hold at one half, then release ────────────────────────────────────────────────────
+
+
+def test_the_warmup_holds_every_gate_at_one_half() -> None:
+    fusion = _fusion(gate_warmup_epochs=5)
+    _gate_driven_by_first_feature(fusion)
+    fusion.set_epoch(0)
+
+    out = fusion(_split_batch())
+
+    assert fusion.gate_is_held
+    assert out.gates.allclose(torch.full_like(out.gates, 0.5)), (
+        "a held gate must apply 0.5 to every molecule, whatever the gate network computed"
+    )
+    assert out.global_gates.allclose(torch.full_like(out.global_gates, 0.5))
+
+
+def test_the_warmup_releases_after_the_configured_epochs() -> None:
+    fusion = _fusion(gate_warmup_epochs=5)
+    _gate_driven_by_first_feature(fusion)
+
+    fusion.set_epoch(4)
+    held = fusion(_split_batch()).gates
+    fusion.set_epoch(5)
+    released = fusion(_split_batch()).gates
+
+    assert held.allclose(torch.full_like(held, 0.5))
+    assert released.min() < 0.001 and released.max() > 0.999, (
+        "once released, the gate must route per molecule again"
+    )
+
+
+def test_the_gate_network_still_receives_gradient_while_held() -> None:
+    """The hold removes the gate from the PREDICTION, not from the penalties.
+
+    Without this the gate would be released from wherever its initialisation left it. With it,
+    the penalties drive the logits towards zero during the hold, so release starts from 0.5.
+    """
+    fusion = _fusion(gate_warmup_epochs=5)
+    _gate_driven_by_first_feature(fusion)
+    fusion.set_epoch(0)
+
+    out = fusion(_split_batch())
+    (out.entropy_penalty + out.logit_penalty).backward()
+
+    assert fusion.gate.weight.grad is not None
+    assert fusion.gate.weight.grad.abs().sum() > 0.0, "the gate must keep training during the hold"
+
+
+def test_a_held_gate_does_not_leak_the_computed_value_into_the_record() -> None:
+    """A recorded gate must be the gate that shaped the prediction, not one that was discarded."""
+    fusion = _fusion(gate_warmup_epochs=5)
+    _gate_driven_by_first_feature(fusion)
+    fusion.set_epoch(0)
+
+    out = fusion(_split_batch())
+    summary = summarise_gates(
+        out.gates, [f"gate_{path}" for path in fusion.active], global_gates=out.global_gates
+    )
+
+    for path in fusion.active:
+        assert summary[f"gate_{path}"] == pytest.approx(0.5)
+        assert summary[f"gate_{path}_saturation"] == pytest.approx(0.0)
+
+
+def test_a_module_that_never_trained_is_not_held_at_half() -> None:
+    """A checkpoint reloaded for a test pass has no epoch set.
+
+    Defaulting `_epoch` to 0 would hold such a module's gate at 0.5 and report a half-weighted
+    model as the trained one -- a silent, plausible-looking wrong number.
+    """
+    fusion = _fusion(gate_warmup_epochs=5)
+    _gate_driven_by_first_feature(fusion)
+
+    assert not fusion.gate_is_held, "a module with no epoch set must be released, not held"
+    assert fusion(_split_batch()).gates.max() > 0.999
+
+
+def test_warmup_of_zero_never_holds() -> None:
+    fusion = _fusion(gate_warmup_epochs=0)
+    fusion.set_epoch(0)
+    assert not fusion.gate_is_held
+
+
+def test_warmup_rejects_a_negative_epoch_count() -> None:
+    with pytest.raises(ValueError, match="gate_warmup_epochs"):
+        _fusion(gate_warmup_epochs=-1)

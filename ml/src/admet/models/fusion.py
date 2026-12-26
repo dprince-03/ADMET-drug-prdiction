@@ -71,6 +71,9 @@ PATHS: tuple[str, ...] = ("gnn", "minimol", "lstm", "cnn", "descriptors")
 #: Maximum Bernoulli entropy, at g = 0.5. The regularisation target.
 MAX_ENTROPY = math.log(2.0)
 
+#: The `_epoch` value meaning "not warming up". Larger than any run's epoch count by construction.
+_RELEASED = 1_000_000_000
+
 
 @dataclass(frozen=True)
 class FusionOutput:
@@ -86,10 +89,18 @@ class FusionOutput:
     """`[n_paths]` input-independent gates: what the endpoint depends on. What the heatmap reads."""
 
     entropy_penalty: torch.Tensor
-    """Scalar `log 2 - mean H(gates)`: 0 when every gate sits at 0.5, `log 2` when all saturate.
+    """Scalar `log 2 - H(batch-mean gate)`: 0 when each path is used on half the batch on
+    average, `log 2` when a path is used on all of it or none of it.
 
-    Reported as the readable measure of saturation. Note its gradient VANISHES at full
-    saturation -- see `logit_penalty`.
+    LOAD BALANCING, not per-molecule flattening. Until 2026-12-27 this was
+    `log 2 - mean_i H(g_i)` -- the mean over samples of each molecule's OWN entropy, which is
+    maximised when every molecule sits at 0.5. Raising its weight would therefore have suppressed
+    the per-molecule routing that four of five `caco2_wang` seeds were doing well, in order to
+    damp the one seed that collapsed. The batch-mean form asks only that both branches be used
+    ACROSS the batch and leaves each molecule free to route sharply, which is what a per-sample
+    gate is for. This is the mixture-of-experts importance-loss formulation.
+
+    Its gradient still vanishes once the batch mean itself saturates -- see `logit_penalty`.
     """
 
     logit_penalty: torch.Tensor
@@ -133,6 +144,7 @@ class GatedFusion(nn.Module):
         gate_enabled: bool = True,
         branch_dropout: float = 0.1,
         global_gate: bool = True,
+        gate_warmup_epochs: int = 0,
     ) -> None:
         super().__init__()
         self.dims = dict(dims or {"gnn": 256, "lstm": 256, "cnn": 128, "descriptors": 64})
@@ -143,6 +155,15 @@ class GatedFusion(nn.Module):
             raise ValueError("at least one fusion path is required")
         if not 0.0 <= branch_dropout < 1.0:
             raise ValueError(f"branch_dropout must be in [0, 1), got {branch_dropout}")
+        if gate_warmup_epochs < 0:
+            raise ValueError(f"gate_warmup_epochs must be >= 0, got {gate_warmup_epochs}")
+        self.gate_warmup_epochs = int(gate_warmup_epochs)
+
+        #: The training epoch, set by `AdmetLitModule.on_train_epoch_start` through `set_epoch`.
+        #: Defaults to RELEASED, not to 0: a module reloaded from a checkpoint for a test pass
+        #: never has an epoch set, and defaulting to 0 would hold its gate at 0.5 and silently
+        #: report a half-weighted model as the trained one.
+        self._epoch = _RELEASED
 
         # Iterated in PATHS order, not dict order, so the concatenation and the gate columns line up
         # regardless of how the config was written.
@@ -229,8 +250,42 @@ class GatedFusion(nn.Module):
 
         # Both penalties are computed BEFORE branch dropout: dropout is a training
         # perturbation, not something the gate should be penalised for.
-        entropy_penalty = MAX_ENTROPY - _bernoulli_entropy(sample_logits).mean()
+        #
+        # The entropy term is taken on the BATCH-MEAN gate, so its gradient reaches each sample
+        # only through that mean (d/dg_i = (1/B) dH/dp). It pushes the batch's average use of a
+        # path towards half and says nothing about where any individual molecule sits. The logit
+        # term stays per-sample on purpose: at |z| ~ 3 (a gate of 0.95, healthy sharp routing) it
+        # contributes ~0.009 at weight 1e-3, while at |z| ~ 20 (a dead gate) it contributes ~0.4
+        # with a gradient of 2z that grows. It is a soft clamp on pathological logits, not a pull
+        # towards 0.5.
+        entropy_penalty = MAX_ENTROPY - _entropy_of_probability(sample_gates.mean(dim=0)).mean()
         logit_penalty = sample_logits.pow(2).mean()
+
+        if self._epoch < self.gate_warmup_epochs:
+            # WARMUP. Hold every gate at 0.5 so the branches learn under equal weighting before
+            # the gate is allowed to choose between them.
+            #
+            # Why prevention and not a stronger penalty: `caco2_wang` seed 2 collapsed to the
+            # graph branch (p10 0.953, p50 0.969, p90 0.980 -- every molecule the same) and its
+            # best validation epoch was 8. It then ran 31 further epochs, 39 in all, and never
+            # recovered. So the penalties were not short of time; they were short of GRADIENT,
+            # exactly as `logit_penalty`'s docstring says -- the entropy term's gradient vanishes
+            # at saturation, so it can prevent a collapse and cannot reverse one. Once a gate is
+            # pinned, more epochs do not unpin it. Holding it shut until the branches are worth
+            # choosing between is the intervention that acts before the gradient disappears, and
+            # it leaves the four seeds that routed well (p90-p10 spreads of 0.37 to 0.91)
+            # untouched.
+            #
+            # The gate network still receives gradient, but ONLY from the two penalties above,
+            # since its output does not reach the prediction. Those drive the logits towards zero,
+            # so the gate is released from 0.5 rather than from wherever it drifted.
+            #
+            # The weights reported are the ones actually applied, which during warmup are the held
+            # values, not the computed ones: a recorded gate must be the gate that shaped the
+            # prediction. Testing happens after training, so a test record is never held.
+            sample_gates = torch.full_like(sample_gates, 0.5)
+            if self.has_global_gate:
+                global_gates = torch.full_like(global_gates, 0.5)
 
         weights = sample_gates * global_gates.unsqueeze(0)
         if self.training and self.branch_dropout > 0.0 and len(self.active) > 1:
@@ -251,6 +306,19 @@ class GatedFusion(nn.Module):
     def gate_names(self) -> tuple[str, ...]:
         """Column names for the per-sample gates, in the order `forward` emits them."""
         return tuple(f"gate_{path}" for path in self.active)
+
+    def set_epoch(self, epoch: int) -> None:
+        """Tell the gate which training epoch it is, for the warmup hold.
+
+        Called from `AdmetLitModule.on_train_epoch_start`. Nothing else sets it, so a module that
+        is only being tested stays released -- see `_epoch` in `__init__`.
+        """
+        self._epoch = int(epoch)
+
+    @property
+    def gate_is_held(self) -> bool:
+        """Whether the gate is currently pinned at 0.5 by the warmup."""
+        return self._epoch < self.gate_warmup_epochs
 
     def gate_parameter_names(self) -> tuple[str, ...]:
         """The parameters that ARE the gate, as `named_parameters` spells them locally.
@@ -322,6 +390,18 @@ def summarise_gates(
             raise ValueError(f"{len(flat)} global gates but {len(global_names)} names")
         summary.update(dict(zip(global_names, flat, strict=True)))
     return summary
+
+
+def _entropy_of_probability(probability: torch.Tensor, *, eps: float = 1e-7) -> torch.Tensor:
+    """`-p log p - (1-p) log(1-p)` for a probability, not a logit.
+
+    The batch-mean gate is an average of sigmoids, so it arrives as a probability and cannot go
+    back through `logsigmoid`. Clamped away from the boundary because `log 0` is not finite; the
+    gradient there is large but bounded, which is correct -- a batch mean reaching 0 or 1 means
+    every molecule saturated the same way, which is the collapse this term exists to penalise.
+    """
+    clamped = probability.clamp(eps, 1.0 - eps)
+    return -(clamped * clamped.log() + (1.0 - clamped) * (1.0 - clamped).log())
 
 
 def _bernoulli_entropy(logits: torch.Tensor) -> torch.Tensor:

@@ -87,6 +87,7 @@ class AdmetLitModule(L.LightningModule):
         gate_logit_penalty: float = 0.001,
         global_gate: bool = True,
         gate_lr_scale: float = 10.0,
+        gate_warmup_epochs: int = 0,
         gnn_layers: int = 5,
         gnn_hidden: int = 300,
         gnn_out: int = 256,
@@ -211,6 +212,7 @@ class AdmetLitModule(L.LightningModule):
                     gate_enabled=gate_enabled,
                     branch_dropout=branch_dropout,
                     global_gate=global_gate,
+                    gate_warmup_epochs=gate_warmup_epochs,
                 )
                 embedding_dim = trunk_out
             else:
@@ -234,6 +236,7 @@ class AdmetLitModule(L.LightningModule):
         self.gate_entropy_weight = gate_entropy_weight
         self.gate_logit_penalty = gate_logit_penalty
         self.gate_lr_scale = gate_lr_scale
+        self.gate_warmup_epochs = gate_warmup_epochs
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
         self.scheduler_patience = scheduler_patience
@@ -330,6 +333,25 @@ class AdmetLitModule(L.LightningModule):
         if gates is not None:
             self._train_gate_buffer.append(gates.detach())
         return loss
+
+    def on_train_epoch_start(self) -> None:
+        """Hand the gate the current epoch, so the warmup hold can release itself.
+
+        Lightning calls this before the epoch's first batch and before that epoch's validation, so
+        validation sees the same held-or-released gate the training steps did. Nothing calls it
+        during `trainer.test`, which is why `GatedFusion._epoch` defaults to released rather than
+        to zero (`test_a_module_that_never_trained_is_not_held_at_half`).
+        """
+        if self.fusion is not None:
+            self.fusion.set_epoch(self.current_epoch)
+            if self.fusion.gate_is_held:
+                logger.info(
+                    "epoch %d: gate held at 0.5 (warmup %d epochs)",
+                    self.current_epoch,
+                    self.fusion.gate_warmup_epochs,
+                )
+            elif self.current_epoch == self.fusion.gate_warmup_epochs > 0:
+                logger.info("epoch %d: gate released", self.current_epoch)
 
     def on_train_epoch_end(self) -> None:
         if not self._train_buffer:
