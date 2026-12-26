@@ -16,33 +16,49 @@
 #
 # `rank` is Table 2's own per-endpoint rank for MiniMol, over a pool of 7 scores (TOP5 leaderboard
 # entries, MolE, MiniMol) -- NOT a rank against the full live leaderboard.
+#
+# COLUMNS. Table 2's numeric columns are: Size, "Leaderboard Jan. 2024 -- SOTA Result",
+# "MolE -- Result", "MolE -- Rank", "MiniMol (GINE) -- Result", "MiniMol (GINE) -- Rank".
+# All but the two Rank columns are recorded here. `mole` is the second published model per
+# endpoint, which is what makes a bad live page detectable without reference to our own results:
+# two independent published values disagreeing with one page is a page problem, not a model one.
+#
+# VERIFIED 2026-12-26. Every value below was re-checked by machine against the paper's own HTML
+# by `scripts/verify_table2.py`: 44 values and 22 dataset sizes, 0 mismatches. The `mole` column
+# was read by that script rather than by hand. Re-run it after any edit to this file:
+#
+#     curl -sSL -o <dir>/2404.14986v1.html https://arxiv.org/html/2404.14986v1
+#     python -I scripts/verify_table2.py --paper <dir>/2404.14986v1.html
+#
+# The string "942" does not occur anywhere in the paper -- recorded because a live TDC page
+# displays `0.942 +/- 0.002` as MiniMol's Bioavailability_Ma score and it matches nothing here.
 
 retrieved: "2026-12-25"
 source: "https://arxiv.org/abs/2404.14986"
 table: "Table 2"
 
 benchmarks:
-  caco2_wang:                     {metric: mae,      size: 906,    sota_jan2024: 0.276, sota_std: 0.005, minimol: 0.324, minimol_std: 0.012, rank: 7}
-  bioavailability_ma:             {metric: roc-auc,  size: 640,    sota_jan2024: 0.748, sota_std: 0.033, minimol: 0.699, minimol_std: 0.008, rank: 6}
-  lipophilicity_astrazeneca:      {metric: mae,      size: 4200,   sota_jan2024: 0.467, sota_std: 0.006, minimol: 0.455, minimol_std: 0.001, rank: 1}
-  solubility_aqsoldb:             {metric: mae,      size: 9982,   sota_jan2024: 0.761, sota_std: 0.025, minimol: 0.750, minimol_std: 0.012, rank: 1}
-  hia_hou:                        {metric: roc-auc,  size: 578,    sota_jan2024: 0.989, sota_std: 0.001, minimol: 0.994, minimol_std: 0.003, rank: 1}
-  pgp_broccatelli:                {metric: roc-auc,  size: 1212,   sota_jan2024: 0.938, sota_std: 0.002, minimol: 0.994, minimol_std: 0.002, rank: 1}
-  bbb_martins:                    {metric: roc-auc,  size: 1975,   sota_jan2024: 0.920, sota_std: 0.006, minimol: 0.923, minimol_std: 0.002, rank: 1}
-  ppbr_az:                        {metric: mae,      size: 1797,   sota_jan2024: 7.526, sota_std: 0.106, minimol: 7.807, minimol_std: 0.188, rank: 4}
-  vdss_lombardo:                  {metric: spearman, size: 1130,   sota_jan2024: 0.713, sota_std: 0.007, minimol: 0.570, minimol_std: 0.015, rank: 7}
-  cyp2c9_veith:                   {metric: pr-auc,   size: 12092,  sota_jan2024: 0.859, sota_std: 0.001, minimol: 0.819, minimol_std: 0.001, rank: 4}
-  cyp2d6_veith:                   {metric: pr-auc,   size: 13130,  sota_jan2024: 0.790, sota_std: 0.001, minimol: 0.718, minimol_std: 0.003, rank: 5}
-  cyp3a4_veith:                   {metric: pr-auc,   size: 12328,  sota_jan2024: 0.916, sota_std: 0.000, minimol: 0.878, minimol_std: 0.001, rank: 5}
-  cyp2c9_substrate_carbonmangels: {metric: pr-auc,   size: 666,    sota_jan2024: 0.441, sota_std: 0.033, minimol: 0.481, minimol_std: 0.013, rank: 1}
-  cyp2d6_substrate_carbonmangels: {metric: pr-auc,   size: 664,    sota_jan2024: 0.736, sota_std: 0.024, minimol: 0.726, minimol_std: 0.006, rank: 2}
-  cyp3a4_substrate_carbonmangels: {metric: roc-auc,  size: 667,    sota_jan2024: 0.667, sota_std: 0.019, minimol: 0.644, minimol_std: 0.006, rank: 6}
-  half_life_obach:                {metric: spearman, size: 667,    sota_jan2024: 0.576, sota_std: 0.025, minimol: 0.493, minimol_std: 0.002, rank: 7}
-  clearance_hepatocyte_az:        {metric: spearman, size: 1102,   sota_jan2024: 0.536, sota_std: 0.020, minimol: 0.448, minimol_std: 0.006, rank: 4}
-  clearance_microsome_az:         {metric: spearman, size: 1020,   sota_jan2024: 0.630, sota_std: 0.010, minimol: 0.652, minimol_std: 0.007, rank: 1}
-  ld50_zhu:                       {metric: mae,      size: 7385,   sota_jan2024: 0.552, sota_std: 0.009, minimol: 0.588, minimol_std: 0.010, rank: 3}
-  herg:                           {metric: roc-auc,  size: 648,    sota_jan2024: 0.880, sota_std: 0.002, minimol: 0.849, minimol_std: 0.007, rank: 6}
-  ames:                           {metric: roc-auc,  size: 7255,   sota_jan2024: 0.871, sota_std: 0.002, minimol: 0.856, minimol_std: 0.001, rank: 5}
-  dili:                           {metric: roc-auc,  size: 475,    sota_jan2024: 0.925, sota_std: 0.005, minimol: 0.944, minimol_std: 0.007, rank: 1}
+  caco2_wang:                     {metric: mae,      size: 906,    sota_jan2024: 0.276, sota_std: 0.005, mole: 0.310, mole_std: 0.010, minimol: 0.324, minimol_std: 0.012, rank: 7}
+  bioavailability_ma:             {metric: roc-auc,  size: 640,    sota_jan2024: 0.748, sota_std: 0.033, mole: 0.654, mole_std: 0.028, minimol: 0.699, minimol_std: 0.008, rank: 6}
+  lipophilicity_astrazeneca:      {metric: mae,      size: 4200,   sota_jan2024: 0.467, sota_std: 0.006, mole: 0.469, mole_std: 0.009, minimol: 0.455, minimol_std: 0.001, rank: 1}
+  solubility_aqsoldb:             {metric: mae,      size: 9982,   sota_jan2024: 0.761, sota_std: 0.025, mole: 0.792, mole_std: 0.005, minimol: 0.750, minimol_std: 0.012, rank: 1}
+  hia_hou:                        {metric: roc-auc,  size: 578,    sota_jan2024: 0.989, sota_std: 0.001, mole: 0.963, mole_std: 0.019, minimol: 0.994, minimol_std: 0.003, rank: 1}
+  pgp_broccatelli:                {metric: roc-auc,  size: 1212,   sota_jan2024: 0.938, sota_std: 0.002, mole: 0.915, mole_std: 0.005, minimol: 0.994, minimol_std: 0.002, rank: 1}
+  bbb_martins:                    {metric: roc-auc,  size: 1975,   sota_jan2024: 0.920, sota_std: 0.006, mole: 0.903, mole_std: 0.005, minimol: 0.923, minimol_std: 0.002, rank: 1}
+  ppbr_az:                        {metric: mae,      size: 1797,   sota_jan2024: 7.526, sota_std: 0.106, mole: 8.073, mole_std: 0.335, minimol: 7.807, minimol_std: 0.188, rank: 4}
+  vdss_lombardo:                  {metric: spearman, size: 1130,   sota_jan2024: 0.713, sota_std: 0.007, mole: 0.654, mole_std: 0.031, minimol: 0.570, minimol_std: 0.015, rank: 7}
+  cyp2c9_veith:                   {metric: pr-auc,   size: 12092,  sota_jan2024: 0.859, sota_std: 0.001, mole: 0.801, mole_std: 0.003, minimol: 0.819, minimol_std: 0.001, rank: 4}
+  cyp2d6_veith:                   {metric: pr-auc,   size: 13130,  sota_jan2024: 0.790, sota_std: 0.001, mole: 0.682, mole_std: 0.008, minimol: 0.718, minimol_std: 0.003, rank: 5}
+  cyp3a4_veith:                   {metric: pr-auc,   size: 12328,  sota_jan2024: 0.916, sota_std: 0.000, mole: 0.867, mole_std: 0.003, minimol: 0.878, minimol_std: 0.001, rank: 5}
+  cyp2c9_substrate_carbonmangels: {metric: pr-auc,   size: 666,    sota_jan2024: 0.441, sota_std: 0.033, mole: 0.446, mole_std: 0.062, minimol: 0.481, minimol_std: 0.013, rank: 1}
+  cyp2d6_substrate_carbonmangels: {metric: pr-auc,   size: 664,    sota_jan2024: 0.736, sota_std: 0.024, mole: 0.699, mole_std: 0.018, minimol: 0.726, minimol_std: 0.006, rank: 2}
+  cyp3a4_substrate_carbonmangels: {metric: roc-auc,  size: 667,    sota_jan2024: 0.667, sota_std: 0.019, mole: 0.670, mole_std: 0.018, minimol: 0.644, minimol_std: 0.006, rank: 6}
+  half_life_obach:                {metric: spearman, size: 667,    sota_jan2024: 0.576, sota_std: 0.025, mole: 0.549, mole_std: 0.024, minimol: 0.493, minimol_std: 0.002, rank: 7}
+  clearance_hepatocyte_az:        {metric: spearman, size: 1102,   sota_jan2024: 0.536, sota_std: 0.020, mole: 0.381, mole_std: 0.038, minimol: 0.448, minimol_std: 0.006, rank: 4}
+  clearance_microsome_az:         {metric: spearman, size: 1020,   sota_jan2024: 0.630, sota_std: 0.010, mole: 0.607, mole_std: 0.027, minimol: 0.652, minimol_std: 0.007, rank: 1}
+  ld50_zhu:                       {metric: mae,      size: 7385,   sota_jan2024: 0.552, sota_std: 0.009, mole: 0.823, mole_std: 0.019, minimol: 0.588, minimol_std: 0.010, rank: 3}
+  herg:                           {metric: roc-auc,  size: 648,    sota_jan2024: 0.880, sota_std: 0.002, mole: 0.813, mole_std: 0.009, minimol: 0.849, minimol_std: 0.007, rank: 6}
+  ames:                           {metric: roc-auc,  size: 7255,   sota_jan2024: 0.871, sota_std: 0.002, mole: 0.883, mole_std: 0.005, minimol: 0.856, minimol_std: 0.001, rank: 5}
+  dili:                           {metric: roc-auc,  size: 475,    sota_jan2024: 0.925, sota_std: 0.005, mole: 0.577, mole_std: 0.021, minimol: 0.944, minimol_std: 0.007, rank: 1}
 
 # MiniMol's own mean rank over the 7-score pool: 3.6 (MolE: 5.4).
