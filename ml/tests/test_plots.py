@@ -189,3 +189,90 @@ def test_endpoint_comparison_plots_a_shortfall_as_behind_not_ahead() -> None:
     """
     source = Path("src/admet/eval/plots.py").read_text(encoding="utf-8")
     assert "gaps = -frame[column].to_numpy(dtype=float) * 100.0" in source
+
+
+# ── which gate quantity the heatmap plots (added 2026-12-26) ──────────────────────
+def _gated_runs(path: Path, *, with_globals: bool) -> Path:
+    """A record in the shape the loop writes, before or after the reparameterisation."""
+    gates: dict[str, float] = {}
+    for index, name in enumerate(("gnn", "lstm")):
+        gates[f"gate_{name}"] = 0.5 + 0.1 * index
+        # The distribution keys that `summarise_gates` adds. These are the ones a
+        # `startswith("gate_")` selection wrongly treated as extra paths.
+        gates[f"gate_{name}_p10"] = 0.4
+        gates[f"gate_{name}_p50"] = 0.5
+        gates[f"gate_{name}_p90"] = 0.6
+        gates[f"gate_{name}_frac_shut"] = 0.0
+        gates[f"gate_{name}_frac_open"] = 0.01
+        gates[f"gate_{name}_saturation"] = 0.01
+        if with_globals:
+            gates[f"global_gate_{name}"] = 0.2 + 0.5 * index
+    frame = pd.DataFrame(
+        [
+            {
+                "dataset": dataset,
+                "metric": "roc-auc",
+                "model": "gnn_lstm",
+                "seed": seed,
+                "test_score": 0.8,
+                "regime": "scratch",
+                "gates": json.dumps(gates),
+            }
+            for dataset in ("ames", "bbb_martins")
+            for seed in (0, 1)
+        ]
+    )
+    frame.to_parquet(path)
+    return path
+
+
+def test_heatmap_plots_one_column_per_path_not_one_per_statistic(tmp_path: Path) -> None:
+    """A regression test.
+
+    `summarise_gates` added six distribution keys per path on 2026-12-26. The column selection
+    was `startswith("gate_")`, so it would have plotted `gnn_p10`, `gnn_saturation` and four more
+    as if each were a separate molecular representation -- seven columns per branch, all but one
+    meaningless, in the figure the project calls its most interesting output.
+    """
+    from admet.eval.plots import gate_columns
+
+    frame = gate_frame(_gated_runs(tmp_path / "runs.parquet", with_globals=True))
+    columns, label = gate_columns(frame)
+
+    assert columns == ["global_gate_gnn", "global_gate_lstm"]
+    assert "per-endpoint" in label
+    assert not any(
+        suffix in column
+        for column in columns
+        for suffix in ("_p10", "_p50", "_p90", "_frac_", "_saturation")
+    )
+
+
+def test_heatmap_prefers_the_per_endpoint_gate_over_the_averaged_one(tmp_path: Path) -> None:
+    """The global gate answers the question the figure asks; the mean only approximates it."""
+    from admet.eval.plots import gate_columns
+
+    frame = gate_frame(_gated_runs(tmp_path / "runs.parquet", with_globals=True))
+    columns, _ = gate_columns(frame)
+    assert all(column.startswith("global_gate_") for column in columns)
+
+
+def test_heatmap_falls_back_for_records_written_before_the_change(tmp_path: Path) -> None:
+    """The 30 pre-fix runs carry no global gate and must still plot, labelled as what they are."""
+    from admet.eval.plots import gate_columns
+
+    frame = gate_frame(_gated_runs(tmp_path / "runs.parquet", with_globals=False))
+    columns, label = gate_columns(frame)
+
+    assert columns == ["gate_gnn", "gate_lstm"]
+    assert "pre-2026-12-26" in label
+
+
+def test_heatmap_renders_from_a_reparameterised_record(tmp_path: Path) -> None:
+    out = plot_gate_heatmap(
+        _gated_runs(tmp_path / "runs.parquet", with_globals=True),
+        out=tmp_path / "gates.png",
+        model="gnn_lstm",
+    )
+    assert out.exists()
+    assert out.stat().st_size > 0

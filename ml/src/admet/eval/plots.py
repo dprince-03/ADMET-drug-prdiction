@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from admet.eval.metrics import direction
+from admet.models.fusion import PATHS
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +175,12 @@ def plot_loss_curves(histories: list[LossHistory], *, out: Path, title: str | No
 
 
 def gate_frame(results: Path) -> pd.DataFrame:
-    """Mean gate value per endpoint, from the JSON column the training loop records."""
+    """Every recorded gate quantity per endpoint, averaged across seeds.
+
+    Carries whatever keys the run recorded -- the per-sample means, their quantiles and
+    saturated fractions, and the per-endpoint global gates. `gate_columns` decides which of
+    them a figure should actually use.
+    """
     frame = pd.read_parquet(results)
     if "gates" not in frame.columns:
         raise ValueError(f"{results} has no gates column; it predates the gated fusion")
@@ -196,18 +202,45 @@ def gate_frame(results: Path) -> pd.DataFrame:
     return gathered.groupby(["model", "dataset"], as_index=False).mean(numeric_only=True)
 
 
+def gate_columns(frame: pd.DataFrame) -> tuple[list[str], str]:
+    """The one column per path to plot, and a label saying which quantity it is.
+
+    Prefers the per-endpoint `global_gate_<path>` recorded since 2026-12-26, because that is the
+    question the heatmap asks -- *what does this endpoint depend on* -- learned as one quantity
+    rather than averaged out of the per-molecule gate. Falls back to `gate_<path>` for records
+    written before the change, so the 30 pre-fix runs still plot.
+
+    Selected from `PATHS` rather than by `startswith("gate_")`. The prefix test was correct when a
+    run recorded one key per path; it is wrong now that each path also records `_p10`, `_p50`,
+    `_p90`, `_frac_shut`, `_frac_open` and `_saturation`, which it would have plotted as six extra
+    paths per branch with labels like "gnn_saturation".
+    """
+    available = set(frame.columns)
+    globals_present = [
+        f"global_gate_{path}" for path in PATHS if f"global_gate_{path}" in available
+    ]
+    if globals_present:
+        return globals_present, "per-endpoint gate (learned)"
+    means = [f"gate_{path}" for path in PATHS if f"gate_{path}" in available]
+    return means, "mean per-sample gate (pre-2026-12-26 record)"
+
+
 def plot_gate_heatmap(results: Path, *, out: Path, model: str = "fusion_all") -> Path:
     """Which representation each endpoint depends on (06-EVALUATION section 5).
 
-    The figure no accuracy number can produce. Rows are endpoints, columns are the four paths, and
-    the value is the mean gate over that endpoint's test set, averaged across seeds.
+    The figure no accuracy number can produce. Rows are endpoints, columns are the paths, and the
+    value is the endpoint's learned global gate for that path -- or, for records predating the
+    reparameterisation, the mean per-sample gate. The colour bar says which, because they are not
+    the same quantity and a reader comparing two figures needs to know.
     """
     frame = gate_frame(results)
     frame = frame[frame["model"] == model]
     if frame.empty:
         raise ValueError(f"no gated runs for model {model!r} in {results}")
 
-    columns = [column for column in frame.columns if column.startswith("gate_")]
+    columns, quantity = gate_columns(frame)
+    if not columns:
+        raise ValueError(f"no gate columns in {results} for model {model!r}")
     frame = frame.sort_values("dataset").reset_index(drop=True)
     matrix = frame[columns].to_numpy(dtype=float)
 
@@ -215,7 +248,9 @@ def plot_gate_heatmap(results: Path, *, out: Path, model: str = "fusion_all") ->
     image = ax.imshow(matrix, aspect="auto", cmap=GATE_CMAP, vmin=0.0, vmax=1.0)
 
     ax.set_xticks(range(len(columns)))
-    ax.set_xticklabels([c.removeprefix("gate_") for c in columns], fontsize=9)
+    ax.set_xticklabels(
+        [c.removeprefix("global_gate_").removeprefix("gate_") for c in columns], fontsize=9
+    )
     ax.set_yticks(range(len(frame)))
     ax.set_yticklabels(frame["dataset"], fontsize=7)
 
@@ -235,7 +270,7 @@ def plot_gate_heatmap(results: Path, *, out: Path, model: str = "fusion_all") ->
             )
 
     ax.set_title(f"Gate weight per path · {model}", fontsize=11)
-    fig.colorbar(image, ax=ax, label="mean gate (test set)", fraction=0.046)
+    fig.colorbar(image, ax=ax, label=quantity, fraction=0.046)
     return _save(fig, out)
 
 
@@ -273,17 +308,13 @@ def plot_ablation_grid(results: Path, *, out: Path) -> Path:
         # Flip so 1 is always "best", whichever way the metric runs.
         normalised[row] = 1.0 - scaled if direction(metric) == "minimise" else scaled
 
-    fig, ax = plt.subplots(
-        figsize=(2.0 + 1.5 * mean.shape[1], 0.36 * mean.shape[0] + 1.8)
-    )
+    fig, ax = plt.subplots(figsize=(2.0 + 1.5 * mean.shape[1], 0.36 * mean.shape[0] + 1.8))
     image = ax.imshow(normalised, aspect="auto", cmap="RdYlGn", vmin=0.0, vmax=1.0)
 
     ax.set_xticks(range(mean.shape[1]))
     ax.set_xticklabels(mean.columns, fontsize=9, rotation=30, ha="right")
     ax.set_yticks(range(mean.shape[0]))
-    ax.set_yticklabels(
-        [f"{dataset}  ({metric})" for dataset, metric in mean.index], fontsize=7
-    )
+    ax.set_yticklabels([f"{dataset}  ({metric})" for dataset, metric in mean.index], fontsize=7)
 
     for row in range(mean.shape[0]):
         for column in range(mean.shape[1]):
