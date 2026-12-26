@@ -47,9 +47,17 @@ def _frame(
     gain: float = 0.0,
     saturation: float | None = None,
     spread: float = 0.0,
+    per_sample_spread: float = 0.55,
+    frac_shut: float = 0.0,
+    collapsed_seeds: tuple[int, ...] = (),
     global_gates: tuple[float, float] = (0.58, 0.44),
 ) -> pd.DataFrame:
-    """A record in the shape the loop writes. `saturation=None` means a pre-fix record."""
+    """A record in the shape the loop writes. `saturation=None` means a pre-fix record.
+
+    `per_sample_spread` is p90 - p10, which is the criterion as of 2026-12-27; `saturation` is
+    still written because the loop writes it, and is no longer what the per-sample gate is judged
+    on. `collapsed_seeds` pins specific seeds flat, to test that averaging does not hide them.
+    """
     rows = []
     for name, metric, base in ENDPOINTS:
         sign = -1 if metric == "mae" else 1
@@ -59,9 +67,12 @@ def _frame(
                 "gate_lstm": 0.5,
             }
             if saturation is not None:
+                this_spread = 0.01 if seed in collapsed_seeds else per_sample_spread
                 for path in ("gnn", "lstm"):
                     gates[f"gate_{path}_saturation"] = saturation
-                    gates[f"gate_{path}_frac_shut"] = 0.0
+                    gates[f"gate_{path}_frac_shut"] = frac_shut
+                    gates[f"gate_{path}_p10"] = max(0.0, 0.5 - this_spread / 2)
+                    gates[f"gate_{path}_p90"] = min(1.0, 0.5 + this_spread / 2)
                 gates["global_gate_gnn"], gates["global_gate_lstm"] = global_gates
             rows.append(
                 {
@@ -94,11 +105,58 @@ def test_a_worse_result_also_refutes() -> None:
     assert got == "REFUTES"
 
 
-def test_scores_up_but_still_saturated_is_ambiguous_not_a_confirmation() -> None:
-    """The collapse is still present, so the gain cannot be attributed to removing it."""
-    got, reasons, _ = outcome.verdict(_frame(), _frame(gain=0.04, saturation=0.80))
+def test_scores_up_but_the_gate_is_not_routing_is_ambiguous_not_a_confirmation() -> None:
+    """The collapse is still present, so the gain cannot be attributed to removing it.
+
+    Revised 2026-12-27: "still present" now means the per-sample gate gives every molecule the
+    same weight, not that `saturation` is high. A gate with saturation 0.80 and a p90-p10 spread
+    of 0.55 is routing sharply, which is what a per-sample gate is for -- see
+    `test_high_saturation_with_a_wide_spread_is_not_a_collapse`.
+    """
+    got, reasons, _ = outcome.verdict(
+        _frame(), _frame(gain=0.04, saturation=0.80, per_sample_spread=0.01)
+    )
     assert got == "AMBIGUOUS"
     assert any("cannot be attributed" in r for r in reasons)
+
+
+def test_high_saturation_with_a_wide_spread_is_not_a_collapse() -> None:
+    """The distinction the retired metric could not draw, and that cost a wave.
+
+    Identical saturation to the test above; the only difference is that the gate distinguishes
+    molecules. That must read as a confirmation, not as a collapse.
+    """
+    got, _, measurements = outcome.verdict(
+        _frame(), _frame(gain=0.04, saturation=0.80, per_sample_spread=0.55)
+    )
+    assert got == "CONFIRMS"
+    assert measurements["mean_saturation"] == pytest.approx(0.80)
+    assert measurements["failing_cells"] == []
+
+
+def test_one_collapsed_seed_in_five_does_not_read_as_a_collapse() -> None:
+    """Averaging across seeds is what hid `caco2_wang` seed 2; counting cells does not.
+
+    Two of ten cells fail, which is below the one-third halt line, so the verdict stands while the
+    bad seed is still named in the measurements.
+    """
+    got, _, measurements = outcome.verdict(
+        _frame(), _frame(gain=0.04, saturation=0.40, collapsed_seeds=(2,))
+    )
+    assert got == "CONFIRMS"
+    assert measurements["failing_fraction"] == pytest.approx(2 / 10)
+    assert any("seed 2" in cell for cell in measurements["failing_cells"])
+
+
+def test_the_probe_s_single_endpoint_cannot_confirm_anything() -> None:
+    """One endpoint satisfies `MIN_FRACTION_IMPROVED` trivially at 1/1. It must not CONFIRM."""
+    post = _frame(gain=0.07, saturation=0.40)
+    post = post[post["dataset"] == "caco2_wang"]
+
+    got, reasons, _ = outcome.verdict(_frame(), post)
+
+    assert got == "INSUFFICIENT DATA"
+    assert any("6 overlapping endpoints" in r for r in reasons)
 
 
 def test_a_gain_below_the_pre_registered_effect_is_ambiguous() -> None:
@@ -130,9 +188,33 @@ def test_the_thresholds_are_the_ones_that_were_pre_registered() -> None:
     """Pins the numbers so loosening one to fit a result is a visible diff, not a tweak."""
     assert outcome.CONFIRM_MIN_GAIN == 0.020
     assert outcome.REFUTE_MAX_GAIN == 0.005
-    assert outcome.MAX_SATURATION == 0.20
     assert outcome.MAX_CROSS_SEED_SD == 0.15
     assert outcome.OVER_CORRECTED_EDGE == 0.05
+    assert outcome.MIN_FRACTION_IMPROVED == 4 / 6
+    # Revised 2026-12-27, replacing MAX_SATURATION = 0.20. Mirrored in check_gate_health.py.
+    assert outcome.MIN_SPREAD == 0.15
+    assert outcome.MAX_FRAC_SHUT == 0.30
+    assert outcome.MAX_FAILING_CELLS == 1 / 3
+    assert outcome.MIN_ENDPOINTS_TO_JUDGE == 4
+    assert not hasattr(outcome, "MAX_SATURATION"), (
+        "saturation was retired as a per-sample criterion; a surviving threshold invites its reuse"
+    )
+
+
+def test_the_two_scripts_agree_on_the_routing_thresholds() -> None:
+    """Deliberately duplicated literals, so they must be checked for drift rather than imported.
+
+    Importing would mean editing the pre-registered file could quietly loosen the guard too.
+    """
+    assert health.MIN_SPREAD == outcome.MIN_SPREAD
+    assert health.MAX_FRAC_SHUT == outcome.MAX_FRAC_SHUT
+    assert health.MAX_FAILING_CELLS == outcome.MAX_FAILING_CELLS
+    assert health.OVER_CORRECTED_EDGE == outcome.OVER_CORRECTED_EDGE
+
+
+def test_the_guard_pins_its_own_global_thresholds() -> None:
+    assert health.MIN_GLOBAL_DISTANCE == 0.05
+    assert health.MAX_GLOBAL_CROSS_SEED_SD == 0.10
 
 
 # ── the over-correction guard ───────────────────────────────────────────────────
@@ -154,7 +236,25 @@ def test_the_guard_halts_on_a_gate_pinned_at_both_extremes(tmp_path: Path) -> No
 
 
 def test_the_guard_halts_when_the_collapse_is_still_present(tmp_path: Path) -> None:
-    path = _write(tmp_path, _frame(saturation=0.85))
+    """Every cell flat: the gate gives every molecule the same weight on every seed."""
+    path = _write(tmp_path, _frame(saturation=0.85, per_sample_spread=0.01))
+    assert health.main(["--results", str(path)]) == 1
+
+
+def test_the_guard_passes_a_sharply_routing_gate_whatever_its_saturation(tmp_path: Path) -> None:
+    """The regression that cost a wave: saturation 0.85 with a wide spread is healthy."""
+    path = _write(tmp_path, _frame(saturation=0.85, per_sample_spread=0.55))
+    assert health.main(["--results", str(path)]) == 0
+
+
+def test_the_guard_halts_when_a_branch_is_shut_for_most_molecules(tmp_path: Path) -> None:
+    path = _write(tmp_path, _frame(saturation=0.30, frac_shut=0.60))
+    assert health.main(["--results", str(path)]) == 1
+
+
+def test_the_guard_halts_when_no_global_gate_left_its_initialisation(tmp_path: Path) -> None:
+    """The failure the 10x learning rate was introduced to fix, in its unfixed state."""
+    path = _write(tmp_path, _frame(saturation=0.30, global_gates=(0.501, 0.499)))
     assert health.main(["--results", str(path)]) == 1
 
 

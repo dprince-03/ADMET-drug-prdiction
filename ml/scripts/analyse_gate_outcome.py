@@ -70,9 +70,15 @@ from admet.eval.metrics import direction
 CONFIRM_MIN_GAIN = 0.020
 # Below this is "flat": a tenth of the expected effect, inside seed noise on these endpoints.
 REFUTE_MAX_GAIN = 0.005
-# Pre-fix saturation was ~1.0 and the dili probe gave 0.010-0.052, so 0.20 separates "the
-# collapse is gone" from "it is not" with a wide margin either side.
-MAX_SATURATION = 0.20
+# WHETHER THE COLLAPSE IS GONE, judged per (seed, path) rather than by one averaged number.
+# Revised 2026-12-27. This was `mean saturation < 0.20`, and saturation (frac_open + frac_shut) is
+# the wrong statistic for a PER-SAMPLE gate, where per-molecule extremity is the point. On the
+# caco2_wang probe it summed seed 2's genuine collapse (spread 0.027) with seeds 1 and 4 routing
+# sharply (spreads 0.84 and 0.91) into 0.445, a number describing neither. Thresholds mirror
+# scripts/check_gate_health.py and are calibrated on those five seeds, as its docstring states.
+MIN_SPREAD = 0.15
+MAX_FRAC_SHUT = 0.30
+MAX_FAILING_CELLS = 1 / 3
 # Pre-fix cross-seed gate sd was ~0.55, the signature of a variable taking only its two extremes.
 MAX_CROSS_SEED_SD = 0.15
 # A global gate this close to an extreme on EVERY path is the over-correction case: raising the
@@ -83,6 +89,12 @@ OVER_CORRECTED_EDGE = 0.05
 # test on its own: with six endpoints a sign test needs 6/6 for p < 0.05, so the mean gain is the
 # primary measure and this guards against one endpoint carrying the whole result.
 MIN_FRACTION_IMPROVED = 4 / 6
+# How many of the six overlapping endpoints must be present before this script judges anything.
+# Added 2026-12-27. With one endpoint, "100% improved" is one number and `MIN_FRACTION_IMPROVED`
+# (written for six) is satisfied trivially -- the probe's single endpoint read CONFIRMS, which is
+# not a thing one endpoint can establish. The probe's gate health is judged by
+# scripts/check_gate_health.py; the SCORE outcome is judged here, and needs the batch.
+MIN_ENDPOINTS_TO_JUDGE = 4
 
 
 def _signed(metric: str) -> int:
@@ -102,14 +114,20 @@ def endpoint_means(frame: pd.DataFrame) -> dict[str, tuple[str, float, int]]:
 
 
 def gate_statistics(frame: pd.DataFrame) -> dict[str, Any]:
-    """Saturation, cross-seed spread and the global gates, from the post-fix records."""
+    """Per-sample routing, cross-seed spread and the global gates, from the post-fix records."""
     saturations: list[float] = []
     globals_seen: dict[str, list[float]] = {}
     per_endpoint_gate: dict[str, dict[str, list[float]]] = {}
+    cells: dict[tuple[str, int, str], dict[str, float]] = {}
 
     for row in frame.itertuples():
         gates = json.loads(getattr(row, "gates", "") or "{}")
         for key, value in gates.items():
+            body = key.removeprefix("gate_")
+            for statistic in ("p10", "p90", "frac_shut"):
+                if key.startswith("gate_") and body.endswith("_" + statistic):
+                    cell = (str(row.dataset), int(row.seed), body.removesuffix("_" + statistic))
+                    cells.setdefault(cell, {})[statistic] = float(value)
             if key.endswith("_saturation"):
                 saturations.append(float(value))
             elif key.startswith("global_gate_"):
@@ -130,9 +148,21 @@ def gate_statistics(frame: pd.DataFrame) -> dict[str, Any]:
         if len(values) > 1
     ]
 
+    # A cell fails if its gate gives every molecule the same weight, or shuts a branch off for
+    # most of them. Not averaged across seeds: averaging is what hid seed 2.
+    failing = [
+        f"{dataset} seed {seed} {path}"
+        for (dataset, seed, path), stat in sorted(cells.items())
+        if (stat.get("p90", 0.0) - stat.get("p10", 0.0)) < MIN_SPREAD
+        or stat.get("frac_shut", 0.0) > MAX_FRAC_SHUT
+    ]
+
     return {
         "mean_saturation": statistics.mean(saturations) if saturations else float("nan"),
         "max_saturation": max(saturations) if saturations else float("nan"),
+        "failing_cells": failing,
+        "total_cells": len(cells),
+        "failing_fraction": (len(failing) / len(cells)) if cells else float("nan"),
         "cross_seed_sd": statistics.mean(spreads) if spreads else float("nan"),
         "global_gates": {k: statistics.mean(v) for k, v in sorted(globals_seen.items())},
         "has_post_fix_keys": bool(saturations),
@@ -155,7 +185,7 @@ def verdict(pre: pd.DataFrame, post: pd.DataFrame) -> tuple[str, list[str], dict
     mean_gain = statistics.mean(gains.values()) if gains else float("nan")
     improved = sum(1 for g in gains.values() if g > 0)
     fraction = improved / len(gains) if gains else 0.0
-    unsaturated = stats["mean_saturation"] < MAX_SATURATION
+    routing = stats["failing_fraction"] < MAX_FAILING_CELLS
     stable = stats["cross_seed_sd"] < MAX_CROSS_SEED_SD
 
     pinned = [
@@ -181,29 +211,45 @@ def verdict(pre: pd.DataFrame, post: pd.DataFrame) -> tuple[str, list[str], dict
             measurements,
         )
 
+    if len(shared) < MIN_ENDPOINTS_TO_JUDGE:
+        return (
+            "INSUFFICIENT DATA",
+            [
+                f"only {len(shared)} of the 6 overlapping endpoints are present "
+                f"({', '.join(shared)}); {MIN_ENDPOINTS_TO_JUDGE} are needed before a mean over "
+                "endpoints means anything",
+                f"the numbers so far: mean gain {mean_gain:+.4f}, {improved}/{len(gains)} improved",
+            ],
+            measurements,
+        )
+
     if pinned and len(pinned) == len(stats["global_gates"]):
         reasons.append(f"every global gate is pinned at an extreme: {pinned}")
         return "OVER-CORRECTED", reasons, measurements
 
-    if not unsaturated:
+    if not routing:
         reasons.append(
-            f"mean saturation {stats['mean_saturation']:.3f} >= {MAX_SATURATION}: the collapse is "
-            "not gone, so a score change cannot be attributed to removing it"
+            f"{len(stats['failing_cells'])} of {stats['total_cells']} (seed, path) cells are not "
+            f"routing ({stats['failing_fraction']:.0%} >= {MAX_FAILING_CELLS:.0%}): the collapse "
+            "is not gone, so a score change cannot be attributed to removing it"
         )
+        reasons.extend(f"  {cell}" for cell in stats["failing_cells"][:6])
         return "AMBIGUOUS", reasons, measurements
 
     if mean_gain >= CONFIRM_MIN_GAIN and fraction >= MIN_FRACTION_IMPROVED and stable:
         reasons.append(f"mean gain {mean_gain:+.4f} >= {CONFIRM_MIN_GAIN}")
         reasons.append(f"{improved} of {len(gains)} endpoints improved")
         reasons.append(
-            f"saturation {stats['mean_saturation']:.3f}, cross-seed sd {stats['cross_seed_sd']:.3f}"
+            f"{stats['total_cells'] - len(stats['failing_cells'])} of {stats['total_cells']} "
+            f"cells routing, cross-seed sd {stats['cross_seed_sd']:.3f}"
         )
         return "CONFIRMS", reasons, measurements
 
     if mean_gain <= REFUTE_MAX_GAIN:
         reasons.append(
-            f"mean gain {mean_gain:+.4f} <= {REFUTE_MAX_GAIN} while saturation "
-            f"{stats['mean_saturation']:.3f} is below {MAX_SATURATION}"
+            f"mean gain {mean_gain:+.4f} <= {REFUTE_MAX_GAIN} while "
+            f"{stats['total_cells'] - len(stats['failing_cells'])} of {stats['total_cells']} "
+            "cells are routing"
         )
         reasons.append(
             "the collapse was removed and bought nothing: the association in the pre-fix data was "
@@ -255,7 +301,12 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print(f"mean gain      : {measurements['mean_gain']:+.4f}  (confirm >= {CONFIRM_MIN_GAIN})")
     print(f"improved       : {measurements['fraction_improved']:.0%}")
-    print(f"mean saturation: {measurements['mean_saturation']:.4f}  (must be < {MAX_SATURATION})")
+    print(
+        f"routing        : {measurements['total_cells'] - len(measurements['failing_cells'])}"
+        f"/{measurements['total_cells']} cells  "
+        f"(halt at >= {MAX_FAILING_CELLS:.0%} failing)"
+    )
+    print(f"mean saturation: {measurements['mean_saturation']:.4f}  (reported, not a criterion)")
     print(f"cross-seed sd  : {measurements['cross_seed_sd']:.4f}  (must be < {MAX_CROSS_SEED_SD})")
     print(f"global gates   : {measurements['global_gates']}")
     print()
