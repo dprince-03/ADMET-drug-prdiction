@@ -654,9 +654,74 @@ irrelevant to the score. With five seeds split two/three each individual margin 
 the agreement in *direction* across endpoints that carries the weight, which is why
 `scripts/analyse_gate_collapse.py` prints both and collapses neither into a verdict.
 
-So the collapse was not merely untidy. A run whose gate happened to settle on the sequence branch
-**gave up real performance**, and the five seeds of an endpoint were sampling that loss at random.
-Six of 22 endpoints; recorded as a measurement, not yet as a conclusion.
+#### CORRECTED 2026-12-26 — this result is correlational, and was written up as causal
+
+The paragraph that stood here said the collapse "was not merely untidy" and that a run settling on
+the sequence branch "gave up real performance". **That is a causal claim and the evidence does not
+support it.**
+
+The analysis groups seeds by an *outcome* — which branch the gate settled on — and then compares
+scores between those groups. Conditioning on an outcome cannot establish that the outcome caused
+the difference. A seed whose gate settled on the GNN may simply be a seed with a favourable GNN
+initialisation, and that initialisation would raise the score by a route having nothing to do with
+the gate. On that reading the gate's winner and the score are both downstream of the same draw,
+with no causal arrow between them, and the collapse costs nothing.
+
+What the 30 pre-fix rows establish is that **collapse direction and score are associated**, on 6
+endpoints, with p = 0.031 against the null of no association. That is worth having and it is not
+the claim that was made. The error is the same shape as the `bioavailability_ma` one recorded
+above: a mechanism that explains an observation was available and persuasive, and its availability
+was treated as evidence the observation meant what it appeared to.
+
+**Wave 2 is the causal test.** The intervention removes the collapse directly rather than selecting
+on its result, so the comparison — pre-fix seeds against post-fix seeds — conditions on nothing.
+Its criterion is pre-registered below.
+
+### The prediction, fixed before the numbers land
+
+`ml/scripts/analyse_gate_outcome.py` was written on 2026-12-26, before any post-fix `gnn_lstm` run
+existed, and states what each outcome will mean. Without that, every result reads as consistent
+with the prediction: a rise confirms the fix, a flat result "shows the gate was never the
+bottleneck", a fall "shows the regularisation was too strong".
+
+**The expected effect size, measured from the pre-fix rows rather than guessed:**
+
+| quantity | value |
+|---|---:|
+| mean margin between the winning-branch groups | 0.0671 |
+| mean fraction of seeds that collapsed onto the *worse* branch | 0.560 |
+| **expected mean gain if the collapse is removed** | **0.0376** |
+
+The gain is the margin times the fraction that collapsed the wrong way, because a seed already on
+the better branch has nothing to gain. 0.0376 assumes the fix recovers the better branch in full,
+which is optimistic, so the confirmation threshold is set at roughly half of it.
+
+**The decision rule, pre-registered:**
+
+| verdict | condition |
+|---|---|
+| **CONFIRMS** | mean paired gain ≥ **+0.020**, improved on ≥ 4 of 6 endpoints, mean saturation < 0.20, cross-seed gate sd < 0.15 |
+| **REFUTES** | mean paired gain ≤ **+0.005** *while* saturation < 0.20 — the collapse was removed and bought nothing |
+| **AMBIGUOUS** | anything else; in particular saturation ≥ 0.20, where the collapse is still present and no score change can be attributed to removing it |
+| **OVER-CORRECTED** | every global gate pinned within 0.05 of an extreme |
+
+Gains are direction-normalised, so a lower MAE counts as positive. The sign test is deliberately
+*not* the primary measure: with six endpoints it needs 6 of 6 for p < 0.05, so the mean gain
+carries the inference and the fraction-improved condition only guards against one endpoint
+carrying the whole result.
+
+**One limitation of the causal test, stated in advance.** The intervention is a *bundle* —
+zero-initialised logits, entropy regularisation, a logit penalty, branch dropout, a learned global
+gate, a 10× gate learning rate and no weight decay on the gate, all changed together. A
+confirmation attributes the effect to the bundle, not to any component of it. Separating them
+needs an ablation of the reparameterisation itself, which wave 2 does not run.
+
+**And the wave is gated on one endpoint first.** Raising the gate's learning rate tenfold and
+removing its weight decay is a large change to a parameter that was previously pinned, and it can
+drive the gate into the *opposite* saturation as readily as free it — a gate pinned at 1.0 rather
+than 0.0 reads like a confident finding rather than a bug. So `gnn_lstm` runs on `caco2_wang`
+alone, `ml/scripts/check_gate_health.py` runs, and the remaining 88 runs proceed only if it
+passes (`test_the_guard_halts_on_a_gate_pinned_at_both_extremes`).
 
 ### The reparameterisation
 

@@ -5,7 +5,8 @@
 #   scripts/run_grid.sh cnn gnn_cnn fusion_all
 #   scripts/run_grid.sh --jobs 2 lstm cnn
 #   scripts/run_grid.sh --then-feasibility gnn dnn lstm
-#   scripts/run_grid.sh --wait-for "gnn dnn lstm" cnn gnn_cnn fusion_all gnn_lstm
+#   scripts/run_grid.sh --wait-for "gnn dnn lstm" cnn gnn_cnn fusion_all
+#   scripts/run_grid.sh --probe-endpoint caco2_wang gnn_lstm cnn gnn_cnn fusion_all
 #
 # RUN IT UNDER tmux OR screen:
 #
@@ -32,6 +33,7 @@ JOBS=3
 SEEDS="0,1,2,3,4"
 THEN_FEASIBILITY=0
 WAIT_FOR=""
+PROBE_ENDPOINT=""
 CONFIGS=()
 
 while [ $# -gt 0 ]; do
@@ -40,6 +42,7 @@ while [ $# -gt 0 ]; do
     --seeds) SEEDS="$2"; shift 2 ;;
     --then-feasibility) THEN_FEASIBILITY=1; shift ;;
     --wait-for) WAIT_FOR="$2"; shift 2 ;;
+    --probe-endpoint) PROBE_ENDPOINT="$2"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) CONFIGS+=("$1"); shift ;;
@@ -98,6 +101,31 @@ PY
   echo "=== [$WAIT_FOR] complete, starting this wave $(date -Is) ==="
 fi
 
+# --- probe one endpoint before spending the wave ------------------------------------------
+# Raising the gate's learning rate 10x and removing its weight decay is a large change to a
+# parameter that was previously pinned, and it can drive the gate into the OPPOSITE saturation as
+# readily as it can free it. A gate pinned at 1.0 rather than 0.0 produces a heatmap that reads
+# like a confident finding, not like a bug. So: run the first configuration on one endpoint, all
+# seeds, check the gate, and abort the whole wave if it is unhealthy. One endpoint, not 88.
+run_probe() {
+  local config="$1"
+  local endpoint="$2"
+  echo "=== probe: ${config} on ${endpoint}, all seeds, $(date -Is) ==="
+  OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 nice -n 10 \
+    uv run --no-sync admet train model \
+      --model "$config" --dataset "$endpoint" --seeds "$SEEDS" --resume \
+      --results "results/ablation_${config}_scratch.parquet" \
+      >> "${LOGS}/grid_${config}.log" 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "PROBE FAILED TO RUN rc=${rc}; see ${LOGS}/grid_${config}.log"
+    return 1
+  fi
+  echo "=== probe gate health ==="
+  uv run --no-sync python scripts/check_gate_health.py \
+    --results "results/ablation_${config}_scratch.parquet" --endpoint "$endpoint"
+}
+
 echo "=== grid start $(date -Is) ==="
 echo "configs : ${CONFIGS[*]}"
 echo "seeds   : ${SEEDS}"
@@ -115,6 +143,16 @@ run_config() {
       >> "$log" 2>&1
   echo "[$(date -Is)] CONFIG $m DONE rc=$? -> $log"
 }
+
+if [ -n "$PROBE_ENDPOINT" ]; then
+  if ! run_probe "${CONFIGS[0]}" "$PROBE_ENDPOINT"; then
+    echo "=== WAVE ABORTED $(date -Is): the probe did not pass ==="
+    echo "Nothing else was run. Lower gate_lr_scale, or raise gate_entropy_weight /"
+    echo "gate_logit_penalty, then rerun the probe."
+    exit 1
+  fi
+  echo "=== probe passed, running the full wave $(date -Is) ==="
+fi
 
 # A simple job-slot loop rather than `xargs -P`, so the per-config log paths stay explicit.
 running=0
