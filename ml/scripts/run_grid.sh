@@ -5,6 +5,7 @@
 #   scripts/run_grid.sh cnn gnn_cnn fusion_all
 #   scripts/run_grid.sh --jobs 2 lstm cnn
 #   scripts/run_grid.sh --then-feasibility gnn dnn lstm
+#   scripts/run_grid.sh --wait-for "gnn dnn lstm" cnn gnn_cnn fusion_all gnn_lstm
 #
 # RUN IT UNDER tmux OR screen:
 #
@@ -30,6 +31,7 @@ set -uo pipefail
 JOBS=3
 SEEDS="0,1,2,3,4"
 THEN_FEASIBILITY=0
+WAIT_FOR=""
 CONFIGS=()
 
 while [ $# -gt 0 ]; do
@@ -37,6 +39,7 @@ while [ $# -gt 0 ]; do
     --jobs) JOBS="$2"; shift 2 ;;
     --seeds) SEEDS="$2"; shift 2 ;;
     --then-feasibility) THEN_FEASIBILITY=1; shift ;;
+    --wait-for) WAIT_FOR="$2"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) CONFIGS+=("$1"); shift ;;
@@ -55,6 +58,45 @@ cd "$(dirname "$0")/.." || exit 1
 LOGS="artifacts/runs/logs"
 mkdir -p "$LOGS"
 export PYTHONUNBUFFERED=1
+
+# --- queue behind another wave -------------------------------------------------------------
+# Waits on the RECORD, not on a log line or a process name. The orchestrator's own output goes to
+# the screen buffer rather than to a file, so there is no "GRID COMPLETE" to grep for; and
+# `pgrep admet` would also match this script's own children once it starts, or an ad-hoc run
+# begun meanwhile. "every named config has all 22 endpoints in its parquet" is the thing that
+# actually has to be true before the next wave should start.
+if [ -n "$WAIT_FOR" ]; then
+  echo "=== waiting for [$WAIT_FOR] to reach 22 endpoints each, from $(date -Is) ==="
+  wait_deadline=$(( $(date +%s) + 48*3600 ))
+  while true; do
+    remaining=$(uv run --no-sync python - "$WAIT_FOR" <<'PY'
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+outstanding = []
+for name in sys.argv[1].split():
+    path = Path(f"results/ablation_{name}_scratch.parquet")
+    try:
+        done = pd.read_parquet(path)["dataset"].nunique()
+    except Exception:
+        done = 0
+    if done < 22:
+        outstanding.append(f"{name}:{done}/22")
+print(" ".join(outstanding))
+PY
+)
+    [ -z "$remaining" ] && break
+    if [ "$(date +%s)" -gt "$wait_deadline" ]; then
+      echo "GAVE UP $(date -Is): still outstanding: $remaining"
+      exit 1
+    fi
+    echo "[$(date -Is)] still outstanding: $remaining"
+    sleep 300
+  done
+  echo "=== [$WAIT_FOR] complete, starting this wave $(date -Is) ==="
+fi
 
 echo "=== grid start $(date -Is) ==="
 echo "configs : ${CONFIGS[*]}"

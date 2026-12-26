@@ -9,6 +9,7 @@ summary function that stops a bimodal distribution being reported as its mean.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 import torch
@@ -242,3 +243,97 @@ def test_summary_rejects_a_name_count_mismatch() -> None:
 def test_summary_rejects_the_wrong_shape() -> None:
     with pytest.raises(ValueError, match="n_paths"):
         summarise_gates(torch.rand(4), ["gate_gnn"])
+
+
+# ── the gate's own parameter group (added 2026-12-26) ────────────────────────────
+def _gated_module(**overrides: Any) -> Any:
+    from admet.models.lit_module import build_module
+
+    config = {
+        "branches": ["gnn", "lstm"],
+        "gate_enabled": True,
+        "global_gate": True,
+        "vocab_size": 40,
+        **overrides,
+    }
+    return build_module(
+        dataset="dili",
+        task="classification",
+        metric="roc-auc",
+        node_dim=9,
+        edge_dim=3,
+        config=config,
+    )
+
+
+def test_gate_parameter_names_all_resolve_to_real_parameters() -> None:
+    """A name that does not exist would silently leave the gate in the trunk's group."""
+    module = _gated_module()
+    existing = set(dict(module.named_parameters()))
+    for name in module.fusion.gate_parameter_names():
+        assert f"fusion.{name}" in existing, f"{name} names no parameter"
+
+
+def test_an_ungated_run_gets_exactly_one_group() -> None:
+    """So a configuration with no gate is unchanged by this feature."""
+    module = _gated_module(gate_enabled=False)
+    groups = module._parameter_groups()
+    assert len(groups) == 1
+    assert len(groups[0]["params"]) == len(list(module.parameters()))
+
+
+def test_the_gate_trains_at_the_configured_multiple_of_the_base_rate() -> None:
+    module = _gated_module(learning_rate=1e-3, gate_lr_scale=10.0)
+    trunk, gate = module._parameter_groups()
+    assert trunk["lr"] == pytest.approx(1e-3)
+    assert gate["lr"] == pytest.approx(1e-2)
+    assert len(gate["params"]) == 3  # gate.weight, gate.bias, global_gate_logits
+
+
+def test_weight_decay_is_zero_on_the_gate_whatever_the_trunk_uses() -> None:
+    """Decay on a logit is a prior of sigmoid(0) = 0.5, not mild regularisation.
+
+    It pulls toward exactly the flat "all branches equal" reading the gate exists to test, so it
+    must stay off even when the trunk is decayed.
+    """
+    module = _gated_module(weight_decay=0.01)
+    trunk, gate = module._parameter_groups()
+    assert trunk["weight_decay"] == pytest.approx(0.01)
+    assert gate["weight_decay"] == 0.0
+
+
+def test_every_parameter_lands_in_exactly_one_group() -> None:
+    """A dropped tensor would simply never train, with no error anywhere."""
+    module = _gated_module()
+    groups = module._parameter_groups()
+    grouped = [p for g in groups for p in g["params"]]
+    assert len(grouped) == len(list(module.parameters()))
+    assert len({id(p) for p in grouped}) == len(grouped), "a parameter is in two groups"
+
+
+def test_the_higher_rate_actually_moves_the_global_gate_off_a_half() -> None:
+    """The end-to-end point, not just the plumbing.
+
+    The global gate is `len(paths)` scalars for the whole dataset, so it receives one gradient per
+    batch rather than one per weight per batch. This asserts that under the configured scale a
+    handful of steps visibly moves it, because a global gate still at 0.500 after training is
+    what produced a heatmap reading "all branches equal" when nothing had trained.
+    """
+    torch.manual_seed(0)
+    module = _gated_module(learning_rate=1e-3, gate_lr_scale=10.0)
+    optimiser = torch.optim.AdamW(module._parameter_groups(), lr=1e-3)
+
+    start = torch.sigmoid(module.fusion.global_gate_logits.detach().clone())
+    assert torch.allclose(start, torch.full_like(start, 0.5)), "should start at a half"
+
+    for _ in range(10):
+        optimiser.zero_grad()
+        # A gradient straight onto the gate logits: this test is about the optimiser's step
+        # size, not about whether a forward pass produces a useful signal.
+        loss = (module.fusion.global_gate_logits - torch.tensor([3.0, -3.0])).pow(2).sum()
+        loss.backward()
+        optimiser.step()
+
+    moved = torch.sigmoid(module.fusion.global_gate_logits.detach())
+    assert (moved - 0.5).abs().max() > 0.01, f"global gate barely moved: {moved.tolist()}"
+    assert moved[0] > 0.5 > moved[1], "the two paths should move in opposite directions"

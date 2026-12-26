@@ -252,6 +252,25 @@ class GatedFusion(nn.Module):
         """Column names for the per-sample gates, in the order `forward` emits them."""
         return tuple(f"gate_{path}" for path in self.active)
 
+    def gate_parameter_names(self) -> tuple[str, ...]:
+        """The parameters that ARE the gate, as `named_parameters` spells them locally.
+
+        Returned rather than matched by substring so the optimiser's param groups cannot drift
+        from the module. `trunk.0.weight` does not contain "gate" today, but a reader adding a
+        `gate_norm` or renaming the trunk would silently change which tensors get the gate's
+        learning rate, and the symptom -- a heatmap that reads "all branches equal" -- looks
+        like a finding rather than a bug.
+        """
+        if not self.gate_enabled:
+            # Both tensors exist whatever the configuration, but an ungated run applies neither,
+            # so neither receives a gradient. Returning them would put parameters that cannot
+            # learn into the group whose whole purpose is to make them learn faster.
+            return ()
+        names = ["gate.weight", "gate.bias"]
+        if self.has_global_gate:
+            names.append("global_gate_logits")
+        return tuple(names)
+
     def global_gate_names(self) -> tuple[str, ...]:
         """Column names for the per-endpoint gates."""
         return tuple(f"global_gate_{path}" for path in self.active)

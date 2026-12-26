@@ -86,6 +86,7 @@ class AdmetLitModule(L.LightningModule):
         gate_entropy_weight: float = 0.01,
         gate_logit_penalty: float = 0.001,
         global_gate: bool = True,
+        gate_lr_scale: float = 10.0,
         gnn_layers: int = 5,
         gnn_hidden: int = 300,
         gnn_out: int = 256,
@@ -232,6 +233,7 @@ class AdmetLitModule(L.LightningModule):
         #: 2026-12-26; see models/fusion.py. Both at 0 reproduce the pre-fix parameterisation.
         self.gate_entropy_weight = gate_entropy_weight
         self.gate_logit_penalty = gate_logit_penalty
+        self.gate_lr_scale = gate_lr_scale
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
         self.scheduler_patience = scheduler_patience
@@ -451,9 +453,58 @@ class AdmetLitModule(L.LightningModule):
             len(y_true),
         )
 
+    def _parameter_groups(self) -> list[dict[str, Any]]:
+        """Two groups: the gate, and everything else.
+
+        **Learning rate.** The gate is a handful of scalars reached only through a sigmoid, and
+        the per-endpoint gate is `len(paths)` numbers for the whole dataset -- one gradient per
+        batch, not one per weight per batch. At the trunk's learning rate it barely moves: on
+        `dili` (475 rows, 15 epochs) both global gates were still at ~0.50, indistinguishable
+        from their initialisation. A heatmap built from that would read "every branch matters
+        equally on every endpoint", which is a conclusion, and a false one -- the truth is that
+        nothing trained. `gate_lr_scale` (default 10) is what makes the figure mean anything.
+
+        **Weight decay, which matters more than the learning rate here.** The gate parameters get
+        `weight_decay=0.0`. AdamW's decay pulls a parameter toward zero, and these parameters are
+        *logits*: zero is `sigmoid(0) = 0.5`. So decay on a gate logit is not mild regularisation,
+        it is a standing prior that every branch is weighted exactly half -- pulling against the
+        signal the gate exists to measure, and toward the same flat reading a learning rate that
+        is too low produces. Decaying the trunk and not the gate is the same convention PyTorch
+        users apply to biases and norm parameters, for the same reason.
+
+        Returns a single group when the configuration has no gate, so an ungated run is
+        bit-identical to one from before this change.
+        """
+        gate_names = {
+            f"fusion.{name}" for name in (self.fusion.gate_parameter_names() if self.fusion else ())
+        }
+        gate_params = [p for n, p in self.named_parameters() if n in gate_names]
+        other_params = [p for n, p in self.named_parameters() if n not in gate_names]
+
+        # Every parameter lands in exactly one group. A name typo here would silently drop
+        # tensors from the optimiser, and they would simply never train.
+        assert len(gate_params) + len(other_params) == len(list(self.parameters()))
+
+        groups: list[dict[str, Any]] = [
+            {
+                "params": other_params,
+                "lr": self.learning_rate,
+                "weight_decay": self.weight_decay,
+            }
+        ]
+        if gate_params:
+            groups.append(
+                {
+                    "params": gate_params,
+                    "lr": self.learning_rate * self.gate_lr_scale,
+                    "weight_decay": 0.0,
+                }
+            )
+        return groups
+
     def configure_optimizers(self) -> Any:  # Lightning accepts many shapes; see its own union
         optimiser = torch.optim.AdamW(
-            self.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay
+            self._parameter_groups(), lr=self.learning_rate, weight_decay=self.weight_decay
         )
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimiser,

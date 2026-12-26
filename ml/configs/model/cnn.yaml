@@ -41,6 +41,15 @@ gate_logit_penalty: 0.001
 #   this molecule need"; this answers "what does this endpoint depend on", which is what the
 #   heatmap reads. Averaging the per-sample gate conflated the two.
 global_gate: true
+# gate_lr_scale: the gate's parameters train at this multiple of the base learning rate, and with
+# weight decay forced to 0. Both matter. The per-endpoint gate is one scalar per path for the
+# whole dataset -- one gradient per batch, not one per weight per batch -- and at the trunk's rate
+# it does not move: measured on dili (475 rows, 15 epochs) both global gates were still ~0.50,
+# indistinguishable from their initialisation. A heatmap drawn from that reads "every branch
+# matters equally on every endpoint", which is a false conclusion dressed as a finding. Decay is
+# worse still: these are logits, so decaying toward 0 is a standing prior of sigmoid(0) = 0.5,
+# pulling against the very signal being measured.
+gate_lr_scale: 10.0
 
 
 # ── Prediction head ──────────────────────────────────────────────────────────────
