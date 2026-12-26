@@ -304,11 +304,14 @@ SMOKE: dict[Command, Smoke] = {
         "covered by test_branches.py and test_gnn.py.",
     ),
     ("eval", "ablation"): Smoke(
-        failing=None,
+        # CORRECTION, 2026-12-26: the note here previously said this command "launches the full
+        # grid on the real data tree, so it cannot be invoked safely from a test". That was
+        # wrong -- it never trained anything, it printed a fixed block of shell. It now reports
+        # grid progress from --results and emits the outstanding commands under --dry-run.
+        failing=["eval", "ablation", "--configs", "{missing}"],
         success=None,
-        note="Takes no arguments and launches the full grid on the real data tree, so it cannot "
-        "be invoked safely from a test. It is the one command with no injectable paths -- "
-        "worth giving it --results/--dry-run so this gap can be closed.",
+        note="Reports to stdout and writes no artefact, so case 3 does not apply. Its output is "
+        "asserted by test_eval_ablation_reports_every_configuration below.",
     ),
     ("eval", "plots"): Smoke(
         failing=["eval", "plots", "--results", "{missing}", "--out", "{tmp}/figures"],
@@ -497,3 +500,78 @@ def test_module_entrypoint_runs_the_app(tmp_path: Path) -> None:
         "`python -m admet.cli no-such-command` exited 0 -- the __main__ guard is missing again, "
         f"so the module imports and returns without running the app.\nstdout: {unknown.stdout}"
     )
+
+
+def _grid_fixture(tmp: Path) -> tuple[Path, Path]:
+    """A miniature config tree and a record covering part of it."""
+    (tmp / "configs" / "data").mkdir(parents=True)
+    (tmp / "configs" / "model").mkdir(parents=True)
+    for endpoint in ("ames", "caco2_wang"):
+        (tmp / "configs" / "data" / f"{endpoint}.yaml").write_text("task: binary\n")
+    for model in ("gnn", "gnn_lstm", "gnn_h64", "gnn_l2"):
+        (tmp / "configs" / "model" / f"{model}.yaml").write_text(f"name: {model}\n")
+    return tmp / "configs", _runs(tmp / "results.parquet", model="gnn")
+
+
+def test_eval_ablation_reports_every_configuration(tmp_path: Path) -> None:
+    """The architecture-sweep variants are excluded, and `gnn_lstm` is NOT one of them.
+
+    This is a regression test. The first version filtered them with
+    `startswith("gnn_h") or startswith("gnn_l")`, and `gnn_l` as a prefix also matches
+    `gnn_lstm` -- so a configuration holding 30 completed runs was reported as absent from the
+    grid entirely. Prefix matching on config names is how that happens; the filter now matches
+    `^gnn_[hl]\\d+$` exactly.
+    """
+    configs, results = _grid_fixture(tmp_path)
+    result = runner.invoke(
+        app, ["eval", "ablation", "--configs", str(configs), "--results", str(results)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "gnn_lstm" in result.output, "gnn_lstm was filtered out as an architecture variant"
+    assert "gnn_h64" not in result.output, "an architecture-sweep variant leaked into the grid"
+    assert "gnn_l2" not in result.output, "an architecture-sweep variant leaked into the grid"
+
+
+def test_eval_ablation_counts_completed_runs(tmp_path: Path) -> None:
+    """Progress is read from the record, not asserted."""
+    configs, results = _grid_fixture(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "ablation",
+            "--configs",
+            str(configs),
+            "--results",
+            str(results),
+            "--seeds",
+            "0,1,2",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    # The fixture records gnn on 2 endpoints x 3 seeds = 6 of 2 configs x 2 endpoints x 3 seeds.
+    assert "6 of 12 runs complete" in result.output, result.output
+
+
+def test_eval_ablation_dry_run_names_the_outstanding_work(tmp_path: Path) -> None:
+    configs, results = _grid_fixture(tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "ablation",
+            "--configs",
+            str(configs),
+            "--results",
+            str(results),
+            # The fixture records seeds 0-2 only; asking for the default 0-4 would leave gnn
+            # outstanding too and the assertion below would be testing nothing.
+            "--seeds",
+            "0,1,2",
+            "--dry-run",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "admet train model --model gnn_lstm" in result.output
+    # gnn is complete for every endpoint at these seeds, so it has nothing outstanding.
+    assert "--model gnn --dataset" not in result.output, result.output

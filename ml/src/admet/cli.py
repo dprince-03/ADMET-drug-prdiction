@@ -16,6 +16,7 @@ directory. That resolved file, plus the seed, is the complete description of the
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -409,23 +410,106 @@ def train_model(
 
 # ── eval ──────────────────────────────────────────────────────────────────────────
 @eval_app.command("ablation")
-def eval_ablation() -> None:
-    """Run or resume the 1,320-run grid (06-EVALUATION section 4a).
+def eval_ablation(
+    results: Path = typer.Option(
+        Path("results/ablation.parquet"), "--results", help="The grid's record, for progress."
+    ),
+    configs: Path = typer.Option(Path("configs"), "--configs", help="Config tree to enumerate."),
+    seeds: str = typer.Option("0,1,2,3,4", "--seeds", help="Seeds the grid is defined over."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Print the commands for the missing cells and run nothing."
+    ),
+) -> None:
+    """Report grid progress, and with --dry-run emit the commands that would finish it.
 
-    Driven by `admet train model --model <config> --resume` per configuration, because each cell
-    is an ordinary training run and resume already skips completed (endpoint, seed, config)
-    triples. Kept as a thin pointer rather than a second runner, so there is one training path.
+    This command does not train. Each cell of the grid is an ordinary `admet train model` run and
+    `--resume` already skips completed (endpoint, seed, config) triples, so there is one training
+    path and this is a reporter over it.
+
+    It used to print a fixed block of shell with the configuration list hardcoded in the string,
+    which is a second source of truth for what the grid contains and had already drifted. The
+    configurations are now read from `configs/model/` and the endpoints from `configs/data/`, and
+    what is missing is read from the record -- so "what is left to run" is derived rather than
+    asserted (CLAUDE.md section 2, and the `--results`/`--dry-run` options exist so this is
+    reachable from a test at all).
     """
-    typer.echo(
-        "The grid runs as one `admet train model` sweep per configuration, all writing to the "
-        "same record:\n"
-        "\n  for model in xgboost dnn gnn gnn_lstm gnn_cnn fusion_all; do"
-        "\n    admet train model --dataset all --seeds 0,1,2,3,4 \\"
-        "\n      --model $model --resume --results results/ablation.parquet"
-        "\n  done\n"
-        "\n(`xgboost` is the separate `admet baseline` sweep.)"
-        "\nThen: admet eval plots --results results/ablation.parquet"
+    _configure_logging()
+    import pandas as pd
+
+    wanted_seeds = [int(value) for value in seeds.split(",") if value.strip()]
+    endpoints = _endpoint_names(configs)
+    if not endpoints:
+        typer.echo(f"no endpoint configs under {configs / 'data'}")
+        raise typer.Exit(code=1)
+
+    # The grid's configurations are every model config except the architecture-sweep variants,
+    # which are a separate diagnostic over three endpoints and not part of the 22-endpoint grid.
+    # Matched exactly -- `gnn_h64`, `gnn_l2` -- and NOT by prefix: `gnn_l` as a prefix also
+    # swallows `gnn_lstm`, which reported that configuration as 0/22 while it held 30 runs.
+    variant = re.compile(r"^gnn_[hl]\d+$")
+    models = sorted(
+        path.stem for path in (configs / "model").glob("*.yaml") if not variant.match(path.stem)
     )
+    if not models:
+        typer.echo(f"no model configs under {configs / 'model'}")
+        raise typer.Exit(code=1)
+
+    done: set[tuple[str, str, int]] = set()
+    if results.exists():
+        frame = pd.read_parquet(results)
+        # Column-wise through `tolist()` rather than `itertuples`: the latter's element types are
+        # a wide union that defeats the int() narrowing, and this is clearer anyway.
+        done = {
+            (str(model_name), str(dataset_name), int(seed_value))
+            for model_name, dataset_name, seed_value in zip(
+                frame["model"].tolist(),
+                frame["dataset"].tolist(),
+                frame["seed"].tolist(),
+                strict=True,
+            )
+        }
+
+    total = len(models) * len(endpoints) * len(wanted_seeds)
+    typer.echo(
+        f"grid: {len(models)} configs x {len(endpoints)} endpoints x {len(wanted_seeds)} seeds"
+    )
+    typer.echo(f"record: {results}{'' if results.exists() else ' (absent)'}\n")
+    typer.echo(f"{'config':<14}{'endpoints done':>16}{'runs done':>12}{'of':>8}")
+    missing: list[tuple[str, str]] = []
+    complete = 0
+    for model in models:
+        rows = [(d, s) for d in endpoints for s in wanted_seeds if (model, d, s) in done]
+        complete += len(rows)
+        # An endpoint counts as done only when EVERY requested seed is in the record. Counting
+        # endpoints with any run at all printed "2 / 2 done" beside "2 outstanding".
+        finished = {
+            dataset
+            for dataset in endpoints
+            if all((model, dataset, seed) in done for seed in wanted_seeds)
+        }
+        missing.extend((model, dataset) for dataset in endpoints if dataset not in finished)
+        per_config = len(endpoints) * len(wanted_seeds)
+        typer.echo(
+            f"{model:<14}{len(finished):>10} / {len(endpoints):<3}{len(rows):>12}{per_config:>8}"
+        )
+
+    typer.echo(f"\n{complete} of {total} runs complete ({100 * complete / total:.0f}%)")
+
+    if dry_run:
+        typer.echo("\nthe commands that would finish it:")
+        for model in models:
+            pending = sorted({dataset for config, dataset in missing if config == model})
+            if not pending:
+                continue
+            typer.echo(
+                f"  admet train model --model {model} --dataset all --seeds {seeds} "
+                f"--resume --results {results}"
+                f"    # {len(pending)} endpoint(s) outstanding"
+            )
+        typer.echo(
+            "\n(`baseline` is the separate XGBoost control sweep: admet baseline --dataset all)"
+            f"\nthen: admet eval plots --results {results}"
+        )
 
 
 @eval_app.command("plots")

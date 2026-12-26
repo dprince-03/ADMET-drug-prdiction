@@ -1,0 +1,7 @@
+dataset,metric,seeds_won_gnn,seeds_won_lstm,seeds_tied,score_sd_across_seeds,favours,margin
+ames,roc-auc,2,3,0,0.0253,gnn,0.0418
+bbb_martins,roc-auc,2,2,1,0.0244,gnn,0.0362
+bioavailability_ma,roc-auc,4,0,1,0.058,,
+caco2_wang,mae,1,4,0,0.0426,gnn,0.0754
+clearance_hepatocyte_az,spearman,2,3,0,0.1267,gnn,0.1238
+clearance_microsome_az,spearman,3,2,0,0.0611,gnn,0.0582
