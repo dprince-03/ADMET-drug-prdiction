@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Run or resume the ablation grid. One `admet train model` sweep per configuration.
+#
+#   scripts/run_grid.sh                      # the ungated three: gnn dnn lstm
+#   scripts/run_grid.sh cnn gnn_cnn fusion_all
+#   scripts/run_grid.sh --jobs 2 lstm cnn
+#   scripts/run_grid.sh --then-feasibility gnn dnn lstm
+#
+# RUN IT UNDER tmux OR screen:
+#
+#   tmux new -s grid 'cd ml && scripts/run_grid.sh'
+#   tmux attach -t grid          # to watch;  Ctrl-b d to detach
+#
+# This matters. The grid was launched three times on 2026-12-26 from an agent session and killed
+# three times when that session ended -- including once under `setsid nohup ... & disown`, which
+# detaches from the process group but not from whatever scope the session is torn down with. Each
+# attempt bought about fifteen minutes. `--resume` meant nothing was lost, but nothing finished
+# either. A terminal multiplexer owns its own session and survives; nothing short of that did.
+#
+# WHAT IT COSTS. Every cell is 5 seeds x 22 endpoints per configuration. Memory, not CPU, is the
+# binding constraint on a 30 GB machine: three concurrent training processes sit at ~2.5 GB each
+# plus dataloader workers, and the image configurations (`cnn`, `gnn_cnn`, `fusion_all`) read
+# 224x224 renders and cost noticeably more. Hence --jobs 3 by default rather than one per core.
+#
+# Each configuration writes its OWN results/ablation_<model>_scratch.parquet, because
+# `write_results` is a read-modify-write on a single file and concurrent writers to a shared
+# parquet silently lose rows. They are merged into results/ablation.parquet at the end.
+set -uo pipefail
+
+JOBS=3
+SEEDS="0,1,2,3,4"
+THEN_FEASIBILITY=0
+CONFIGS=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jobs) JOBS="$2"; shift 2 ;;
+    --seeds) SEEDS="$2"; shift 2 ;;
+    --then-feasibility) THEN_FEASIBILITY=1; shift ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) CONFIGS+=("$1"); shift ;;
+  esac
+done
+
+# Default to the configurations with no gate. The gated ones -- cnn, gnn_lstm, gnn_cnn,
+# fusion_all -- depend on the gate parameterisation, which changed on 2026-12-26; `cnn` is in that
+# list because its config expands to two gated paths (depiction + descriptors), which is easy to
+# miss from the name. Run them deliberately, once the gate is settled, not by default.
+if [ ${#CONFIGS[@]} -eq 0 ]; then
+  CONFIGS=(gnn dnn lstm)
+fi
+
+cd "$(dirname "$0")/.." || exit 1
+LOGS="artifacts/runs/logs"
+mkdir -p "$LOGS"
+export PYTHONUNBUFFERED=1
+
+echo "=== grid start $(date -Is) ==="
+echo "configs : ${CONFIGS[*]}"
+echo "seeds   : ${SEEDS}"
+echo "jobs    : ${JOBS}"
+echo "logs    : $(pwd)/${LOGS}"
+echo
+
+run_config() {
+  local m="$1"
+  local log="${LOGS}/grid_${m}.log"
+  OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 nice -n 10 \
+    uv run --no-sync admet train model \
+      --model "$m" --dataset all --seeds "$SEEDS" --resume \
+      --results "results/ablation_${m}_scratch.parquet" \
+      >> "$log" 2>&1
+  echo "[$(date -Is)] CONFIG $m DONE rc=$? -> $log"
+}
+
+# A simple job-slot loop rather than `xargs -P`, so the per-config log paths stay explicit.
+running=0
+for m in "${CONFIGS[@]}"; do
+  run_config "$m" &
+  running=$((running + 1))
+  if [ "$running" -ge "$JOBS" ]; then
+    wait -n 2>/dev/null || wait
+    running=$((running - 1))
+  fi
+done
+wait
+echo "=== all configurations finished $(date -Is) ==="
+
+uv run --no-sync python -c "
+from pathlib import Path
+from admet.eval.report import merge_to
+merge_to(Path('results'), Path('results/ablation.parquet'))
+print('merged -> results/ablation.parquet')
+"
+uv run --no-sync admet eval ablation --results results/ablation.parquet || true
+echo "=== GRID COMPLETE $(date -Is) ==="
+
+if [ "$THEN_FEASIBILITY" -eq 1 ]; then
+  echo "=== feasibility train start $(date -Is) ==="
+  # Queued rather than concurrent: the corpus is 49,607 reactions and memory is the constraint.
+  # Early stopping on val/loss is wired in feasibility/train.py, so --max-epochs is a ceiling.
+  OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 nice -n 10 \
+    uv run --no-sync admet feasibility train \
+      --reactions ../data/uspto/reactions.parquet \
+      --out-dir artifacts/feasibility --seed 0 \
+      >> "${LOGS}/feasibility_train.log" 2>&1
+  echo "[$(date -Is)] FEASIBILITY DONE rc=$? -> ${LOGS}/feasibility_train.log"
+fi
