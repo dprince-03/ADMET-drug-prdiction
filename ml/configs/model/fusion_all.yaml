@@ -40,6 +40,26 @@ trunk_dropout: 0.2
 # The gate is the project's interesting output, not an implementation detail. Set false for the
 # ungated concatenation ablation, which reports all-ones gates so gates.parquet keeps its shape.
 gate_enabled: true
+# ── Gate parameterisation (reparameterised 2026-12-26, see models/fusion.py) ──────
+# The previous `sigmoid(Linear(...))` with default init collapsed to winner-take-all: gate values
+# at 0.0 or 1.0 and almost nowhere between, with a DIFFERENT branch winning per seed (sd ~0.55
+# across the five seeds of one endpoint). These three settings each break one link in that chain.
+# Setting entropy weight to 0 and branch dropout to 0 reproduces the pre-fix behaviour.
+#
+# branch_dropout: drop each path at random per molecule, at least one always surviving, so the
+#   trunk cannot come to depend on one path exclusively.
+branch_dropout: 0.1
+# gate_entropy_weight: penalty on `log 2 - H(gate)`, zero at 0.5 and maximal at saturation.
+gate_entropy_weight: 0.01
+# gate_logit_penalty: `mean(z^2)` on the gate logits. The entropy term's gradient vanishes at
+#   full saturation (`dH/dz = -z*g(1-g)`, and `g(1-g)` is ~2e-9 at z=20), so it can prevent a
+#   collapse but not reverse one. This term's gradient is `2z` and grows with saturation.
+gate_logit_penalty: 0.001
+# global_gate: a learned input-independent scalar per path. The per-sample gate answers "what does
+#   this molecule need"; this answers "what does this endpoint depend on", which is what the
+#   heatmap reads. Averaging the per-sample gate conflated the two.
+global_gate: true
+
 
 # ── Prediction head ──────────────────────────────────────────────────────────────
 head_hidden: 128

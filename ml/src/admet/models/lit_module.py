@@ -16,7 +16,7 @@ import torch
 
 from admet.eval.metrics import direction, score
 from admet.models.cnn import DescriptorEncoder, FingerprintMLP, ImageEncoder
-from admet.models.fusion import PATHS, GatedFusion
+from admet.models.fusion import PATHS, FusionOutput, GatedFusion, summarise_gates
 from admet.models.gnn import GINEEncoder
 from admet.models.heads import EndpointHead, masked_loss
 from admet.models.minimol_branch import MiniMolHead
@@ -82,6 +82,10 @@ class AdmetLitModule(L.LightningModule):
         trunk_out: int = 256,
         trunk_dropout: float = 0.2,
         gate_enabled: bool = True,
+        branch_dropout: float = 0.1,
+        gate_entropy_weight: float = 0.01,
+        gate_logit_penalty: float = 0.001,
+        global_gate: bool = True,
         gnn_layers: int = 5,
         gnn_hidden: int = 300,
         gnn_out: int = 256,
@@ -204,6 +208,8 @@ class AdmetLitModule(L.LightningModule):
                     out_dim=trunk_out,
                     dropout=trunk_dropout,
                     gate_enabled=gate_enabled,
+                    branch_dropout=branch_dropout,
+                    global_gate=global_gate,
                 )
                 embedding_dim = trunk_out
             else:
@@ -220,6 +226,12 @@ class AdmetLitModule(L.LightningModule):
         self._gate_buffer: list[torch.Tensor] = []
         self.test_gates: dict[str, float] = {}
 
+        #: Weight on `log 2 - H(gate)`, which shapes the gate distribution towards 0.5, and on
+        #: `mean(z^2)` over the gate logits, which is the only one of the two whose gradient
+        #: survives full saturation. Both oppose the winner-take-all collapse measured on
+        #: 2026-12-26; see models/fusion.py. Both at 0 reproduce the pre-fix parameterisation.
+        self.gate_entropy_weight = gate_entropy_weight
+        self.gate_logit_penalty = gate_logit_penalty
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay
         self.scheduler_patience = scheduler_patience
@@ -236,8 +248,13 @@ class AdmetLitModule(L.LightningModule):
         self._test_buffer: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         self.test_metrics: dict[str, float] = {}
 
-    def encode(self, batch: Any) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Run the configured branches. Returns the trunk embedding and the gates, if gated."""
+    def encode(self, batch: Any) -> tuple[torch.Tensor, FusionOutput | None]:
+        """Run the configured branches.
+
+        Returns the trunk embedding and, when more than one branch is configured, the whole
+        `FusionOutput` -- the per-sample gates, the per-endpoint gates and the saturation
+        penalty. A single-branch configuration has nothing to gate and returns `None`.
+        """
         if self.dnn is not None:
             fingerprint = batch.fingerprint.reshape(batch.num_graphs, -1)
             features = torch.cat([fingerprint, batch.descriptors], dim=-1)
@@ -268,7 +285,7 @@ class AdmetLitModule(L.LightningModule):
 
         if self.fusion is not None:
             fused = self.fusion(encoded)
-            return fused.embedding, fused.gates
+            return fused.embedding, fused
         return next(iter(encoded.values())), None
 
     def forward(self, batch: Any) -> torch.Tensor:
@@ -279,11 +296,19 @@ class AdmetLitModule(L.LightningModule):
     def _step(
         self, batch: Any
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        embedding, gates = self.encode(batch)
+        embedding, fused = self.encode(batch)
         prediction = self.head(embedding)
         target = batch.y.to(prediction.dtype)
         mask = batch.label_mask
         loss = masked_loss(prediction, target, mask, task=self.task)
+        if fused is not None:
+            # Added to the loss, not logged and forgotten: the collapse these prevent is a
+            # training dynamic, so the only place they can act is the objective.
+            if self.gate_entropy_weight > 0.0:
+                loss = loss + self.gate_entropy_weight * fused.entropy_penalty
+            if self.gate_logit_penalty > 0.0:
+                loss = loss + self.gate_logit_penalty * fused.logit_penalty
+        gates = None if fused is None else fused.gates
         return loss, prediction, target, mask, gates
 
     def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # noqa: ARG002
@@ -407,11 +432,16 @@ class AdmetLitModule(L.LightningModule):
         self.test_metrics = {self.metric: float(score(y_true, y_pred, metric=self.metric))}
 
         if self._gate_buffer and self.fusion is not None:
-            averaged = torch.cat(self._gate_buffer).float().mean(dim=0)
-            self.test_gates = {
-                name: float(value)
-                for name, value in zip(self.fusion.gate_names(), averaged.tolist(), strict=True)
-            }
+            # The distribution, not the mean: these gates were measured bimodal on 2026-12-26 and
+            # a mean over a bimodal variable describes no molecule in the set. `summarise_gates`
+            # keeps the mean under the bare path name so older records stay comparable, and adds
+            # the quantiles, the saturated fractions and the per-endpoint global gates beside it.
+            self.test_gates = summarise_gates(
+                torch.cat(self._gate_buffer),
+                self.fusion.gate_names(),
+                global_gates=torch.sigmoid(self.fusion.global_gate_logits),
+                global_names=self.fusion.global_gate_names(),
+            )
             self._gate_buffer.clear()
         logger.info(
             "%s test %s=%.4f on %d labelled molecules",
