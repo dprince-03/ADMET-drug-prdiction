@@ -549,6 +549,157 @@ non-empty — a zero-byte file counts as missing, because matplotlib and pandas 
 before writing it, so an interrupted write leaves a plausible path with nothing in it. All missing
 artefacts are reported in one error rather than one per run.
 
-**Still unexercised, stated rather than buried:** `eval/gates.py` has no test and has never been
-run in this session; the feasibility (retrosynthesis) modules are untrained and untested; and no
-CLI command has automated coverage. None of these has produced a number that appears in any table.
+**Still unexercised, stated rather than buried:** the feasibility (retrosynthesis) modules are
+untrained — the corpus is on disk and no checkpoint has ever been produced. Nothing unexercised
+has produced a number that appears in any table.
+
+> **Updated 2026-12-26.** Two claims in the paragraph above were true when written and are no
+> longer. `eval/gates.py` is at 84% coverage and no CLI command is without automated coverage;
+> both changed when the smoke tests below were added. The sentence is corrected rather than
+> deleted, because "no CLI command has automated coverage" is the fact that motivated them.
+
+## A smoke test per CLI command, and the third zero-work success
+
+The two defects above are the same defect: a command reporting success without doing its work.
+Both were found by accident — one by noticing a timestamp, one by reading a log line. Every
+command in this project runs through that surface and none of it had a test, so
+`ml/tests/test_cli_smoke.py` now checks one narrow contract over all 16:
+
+1. `--help` exits 0, so the command is registered and its options parse.
+2. Given input that makes its work impossible, it exits **non-zero**.
+3. Where a success path is cheap to drive, the artefact it names exists and is non-empty.
+
+A registry test fails if a command is added without an entry, and a command may decline cases 2
+or 3 only with a written reason — so an untested command is a recorded decision rather than an
+oversight. Coverage of `cli.py` went 0% → 70%, `eval/gates.py` 0% → 84%, the suite 359 → 408.
+
+### The near-miss it caught: a two-byte file that would have shipped
+
+`admet eval applicability`, pointed at directories with nothing in them, calibrated **0
+endpoints**, wrote `{}` to `artifacts/applicability.json`, printed `calibrated 0 endpoint(s)` and
+**exited 0**.
+
+This one is worse than the two before it, and it is worth being precise about why. `serve/app.py`
+guards the missing case — it logs `no applicability thresholds at <path>; no domain verdict will
+be served` when the file is **absent**. A two-byte `{}` is not absent. It parses, it loads as an
+empty mapping, and the warning never fires. The service would have come up believing it held
+calibrated thresholds, and served every prediction with no applicability verdict and no
+indication that anything was wrong. The applicability domain is the thing that says *this
+molecule is unlike what the model was trained on, do not trust this number* — so the failure mode
+is a confident prediction on an out-of-domain molecule, silently, in the one component a user
+actually sees.
+
+The per-endpoint skip had already been handled: the loop logs a warning per endpoint it cannot
+calibrate, with a comment noting that a silently missing endpoint "becomes a served molecule with
+no domain verdict at all, which looks like confidence". The all-skipped case was not handled. The
+guard was written one level too narrow by the same person who wrote the comment explaining the
+risk.
+
+It now writes nothing and exits 1 when no endpoint could be calibrated, and exits 1 on a partial
+run unless `--allow-missing` is passed, matching `eval plots`. **Caught before it shipped, and
+caught by a test written for a different reason** — which is the argument for the whole file: the
+contract is dumb and uniform, and it found a defect that no one was looking for.
+
+## The gate was a switch, not a weighting
+
+The gate weights are meant to be this project's most interesting output: averaged per endpoint
+they answer *which molecular representation does each ADMET property depend on?*, which no
+accuracy number can. Before reading any such claim out of them, the 30 `gnn_lstm` runs that carry
+gate weights were examined. They do not support one.
+
+### What was measured
+
+Gate values sat at **0.0 or 1.0 and almost nowhere between**, with a standard deviation of ~0.55
+across the five seeds of a *single* endpoint — a different branch winning each seed:
+
+| endpoint | gate_gnn mean ± sd | gate_lstm mean ± sd |
+|---|---|---|
+| ames | 0.400 ± 0.548 | 0.781 ± 0.438 |
+| bbb_martins | 0.997 ± 0.006 | 0.800 ± 0.447 |
+| caco2_wang | 0.599 ± 0.547 | 1.000 ± 0.000 |
+| clearance_hepatocyte_az | 0.400 ± 0.548 | 0.427 ± 0.509 |
+
+A standard deviation of 0.548 on a quantity bounded in [0, 1] is the signature of a variable that
+only ever takes its two extreme values. These are independent sigmoids, not a softmax, so they
+are not required to sum to 1 and a reader should not expect them to.
+
+### Why this is a parameterisation fault and not a finding
+
+With `total_dim` 512 and PyTorch's default `U(±1/√fan_in)` initialisation, the gate's
+pre-activation starts wide, so some paths begin near 0 or 1 before anything is learned. The
+sigmoid gradient `g(1−g)` vanishes at both ends, so a path that starts shut gets almost no
+gradient to reopen. Its features are then scaled by ~0, so the trunk stops depending on them,
+which removes the last pressure to reopen it. Winner-take-all feedback, with the winner decided
+by the initialisation.
+
+### What the collapse cost
+
+The natural reading of "different seeds pick different branches" is **substitutability**: if the
+seeds score the same, the branches carry the same information on that endpoint and it does not
+matter which wins. That is testable, and it is false here. Grouping each endpoint's seeds by which
+branch its gate settled on, the GNN-winning group scored better on **5 of the 5** endpoints where
+both branches won at least once:
+
+| endpoint | metric | favours | margin |
+|---|---|---|---:|
+| ames | roc-auc | gnn | 0.0418 |
+| bbb_martins | roc-auc | gnn | 0.0362 |
+| caco2_wang | mae | gnn | 0.0754 |
+| clearance_hepatocyte_az | spearman | gnn | 0.1238 |
+| clearance_microsome_az | spearman | gnn | 0.0582 |
+| bioavailability_ma | roc-auc | — | no lstm winner |
+
+Five from five in the same direction has **p = 0.031** under the null that the winning branch is
+irrelevant to the score. With five seeds split two/three each individual margin is noisy; it is
+the agreement in *direction* across endpoints that carries the weight, which is why
+`scripts/analyse_gate_collapse.py` prints both and collapses neither into a verdict.
+
+So the collapse was not merely untidy. A run whose gate happened to settle on the sequence branch
+**gave up real performance**, and the five seeds of an endpoint were sampling that loss at random.
+Six of 22 endpoints; recorded as a measurement, not yet as a conclusion.
+
+### The reparameterisation
+
+Four changes, three aimed at one link in the feedback chain each:
+
+| change | what it breaks |
+|---|---|
+| **Zero-initialised gate logits** | every path starts at exactly `sigmoid(0) = 0.5`, where the sigmoid gradient is maximal and no path is advantaged by the draw |
+| **Entropy regularisation** | a penalty on `log 2 − H(g)`, zero at 0.5 and maximal at saturation |
+| **Branch dropout** | each path dropped at random per molecule, at least one always surviving, so the trunk cannot come to depend on one path exclusively |
+| **A global learned scalar per path** | answers the per-endpoint question directly instead of averaging the per-molecule one |
+
+The fourth is not a fix, it is a different question. The per-sample gate answers *what does this
+molecule need*; the heatmap asks *what does this endpoint depend on*. Averaging the former to
+answer the latter conflates the two, and on a bimodal distribution reports a mean that describes
+no molecule in the set. Both are now recorded, and the heatmap reads the global one.
+
+**Writing the tests found a fault in the fix.** The entropy penalty's gradient *vanishes at full
+saturation*: `dH/dz = −z·g(1−g)`, and `g(1−g)` is ~2e-9 at `z = 20`, below float32 resolution. It
+can prevent a collapse but cannot reverse one — and the first implementation additionally clamped
+`g` into `[1e-6, 1−1e-6]`, which zeroed the gradient outright, leaving the term **silently inert
+at exactly the saturation it was added to prevent**. Entropy is now computed from the logits
+through `logsigmoid`, and a `mean(z²)` logit penalty sits beside it whose gradient is `2z` and so
+*grows* with saturation. The vanishing-gradient limitation is pinned by a test that asserts it,
+so the next reader finds it stated rather than rediscovering it.
+
+### Measured, on one endpoint
+
+`dili`, seed 0, 15 epochs, new parameterisation:
+
+| branch | per-sample p10–p90 | saturation | molecules with the branch shut |
+|---|---|---:|---:|
+| gnn | 0.501 – 0.625 | 0.010 | **0.0000** |
+| lstm | 0.393 – 0.842 | 0.052 | **0.0000** |
+
+No branch is shut on any molecule, against ~1.0 saturation before, and the lstm gate now has real
+per-molecule spread — the routing the gate was meant to do and did not.
+
+**This is one probe on one endpoint and not a conclusion.** The global gates have barely left 0.5
+after 15 epochs on 475 rows, so they are not yet worth reading; they need a larger endpoint
+before the heatmap means anything. The honest status of the gate heatmap is: it renders, from real
+data, and the quantity it renders is not yet trustworthy.
+
+While the per-sample distribution remains bimodal on any endpoint, it is reported as a
+distribution — quantiles and saturated fractions — and never as a mean. `results/*.parquet`
+carries both, with the mean under the bare path name so the 30 pre-fix rows stay comparable.

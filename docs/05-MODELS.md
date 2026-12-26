@@ -159,7 +159,9 @@ is the thesis, not because it is expected to win.
 | Property | Value |
 |---|---|
 | Concatenation | 256 (GNN) + 256 (LSTM) + 128 (image) + 64 (descriptors) = **704** |
-| Gate | Linear(704 → **4**) → sigmoid; each path scaled by its weight |
+| Per-sample gate | Linear(704 → **4**) → sigmoid, **logits zero-initialised**; "what does this molecule need" |
+| Per-endpoint gate | sigmoid(Parameter(**4**)), input-independent; "what does this endpoint depend on" |
+| Path scaling | each path scaled by per-sample × per-endpoint, then branch dropout in training |
 | Trunk | Linear(704 → 512) → GELU → Dropout(0.2) → Linear(512 → 256) → GELU |
 | Output | `[B, 256]` |
 
@@ -168,8 +170,23 @@ analysis can show an endpoint leaning on bulk physicochemical properties *withou
 confounded with the image view. Collapsing them would make the most informative column of the
 heatmap unreadable.
 
-Gate values are stored per batch at evaluation time and averaged per endpoint into
-`results/gates.parquet`.
+**Two gates, not one — changed 2026-12-26.** The earlier design had only the per-sample gate and
+answered the per-endpoint question by averaging it. Measured over 30 `gnn_lstm` runs that gate did
+not weight the paths, it *chose* one: values at 0.0 or 1.0 and almost nowhere between, with a
+different branch winning per seed, and the GNN-winning seeds scoring better on 5 of 5 comparable
+endpoints (p = 0.031). Averaging a bimodal variable reports a mean that describes no molecule in
+the set, so the per-endpoint quantity is now learned as one. Two regularisers oppose the collapse:
+a penalty on `log 2 − H(g)`, and a `mean(z²)` logit penalty — the latter because the entropy term's
+gradient vanishes at full saturation and can prevent a collapse but not reverse one. Both are
+config knobs (`gate_entropy_weight`, `gate_logit_penalty`, `branch_dropout`); setting the first two
+to 0 reproduces the pre-fix behaviour. See [23-MODEL-RESULTS](23-MODEL-RESULTS.md) for the
+measurement and `src/admet/models/fusion.py` for the reasoning.
+
+Gate values are stored per batch at evaluation time and summarised per endpoint into the run
+record as a **distribution** — mean, p10/p50/p90, the fraction of molecules at each extreme, and
+the saturation fraction that says whether the mean may be read at all — alongside the
+per-endpoint gates. The mean is kept under the bare path name so records written before the change
+stay comparable.
 
 ---
 
