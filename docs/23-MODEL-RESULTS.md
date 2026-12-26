@@ -664,15 +664,15 @@ Four changes, three aimed at one link in the feedback chain each:
 
 | change | what it breaks |
 |---|---|
-| **Zero-initialised gate logits** | every path starts at exactly `sigmoid(0) = 0.5`, where the sigmoid gradient is maximal and no path is advantaged by the draw |
+| **Zero-initialised gate logits** | every path starts at exactly `sigmoid(0) = 0.5`, where the sigmoid gradient is maximal and no path is advantaged by the draw (`test_every_gate_starts_at_one_half`, `test_zero_init_still_learns_a_different_weight_per_path`) |
 | **Entropy regularisation** | a penalty on `log 2 − H(g)`, zero at 0.5 and maximal at saturation |
-| **Branch dropout** | each path dropped at random per molecule, at least one always surviving, so the trunk cannot come to depend on one path exclusively |
-| **A global learned scalar per path** | answers the per-endpoint question directly instead of averaging the per-molecule one |
+| **Branch dropout** | each path dropped at random per molecule, at least one always surviving (`test_branch_dropout_never_drops_every_path`), so the trunk cannot come to depend on one path exclusively |
+| **A global learned scalar per path** | answers the per-endpoint question directly instead of averaging the per-molecule one (`test_global_gate_is_learned_and_input_independent`) |
 
 The fourth is not a fix, it is a different question. The per-sample gate answers *what does this
 molecule need*; the heatmap asks *what does this endpoint depend on*. Averaging the former to
 answer the latter conflates the two, and on a bimodal distribution reports a mean that describes
-no molecule in the set. Both are now recorded, and the heatmap reads the global one.
+no molecule in the set. Both are now recorded, and the heatmap reads the global one (`test_heatmap_prefers_the_per_endpoint_gate_over_the_averaged_one`), falling back to the mean for records written before the change (`test_heatmap_falls_back_for_records_written_before_the_change`); it plots one column per path and not one per distribution statistic (`test_heatmap_plots_one_column_per_path_not_one_per_statistic`).
 
 **Writing the tests found a fault in the fix.** The entropy penalty's gradient *vanishes at full
 saturation*: `dH/dz = −z·g(1−g)`, and `g(1−g)` is ~2e-9 at `z = 20`, below float32 resolution. It
@@ -680,8 +680,10 @@ can prevent a collapse but cannot reverse one — and the first implementation a
 `g` into `[1e-6, 1−1e-6]`, which zeroed the gradient outright, leaving the term **silently inert
 at exactly the saturation it was added to prevent**. Entropy is now computed from the logits
 through `logsigmoid`, and a `mean(z²)` logit penalty sits beside it whose gradient is `2z` and so
-*grows* with saturation. The vanishing-gradient limitation is pinned by a test that asserts it,
-so the next reader finds it stated rather than rediscovering it.
+*grows* with saturation (`test_logit_penalty_still_pulls_a_saturated_gate_back`,
+`test_the_two_penalties_disagree_about_saturation_by_design`). The vanishing-gradient limitation
+is pinned by a test that asserts it — `test_entropy_gradient_vanishes_at_full_saturation` — so the
+next reader finds it stated rather than rediscovering it.
 
 ### Measured, on one endpoint
 
@@ -701,5 +703,41 @@ before the heatmap means anything. The honest status of the gate heatmap is: it 
 data, and the quantity it renders is not yet trustworthy.
 
 While the per-sample distribution remains bimodal on any endpoint, it is reported as a
-distribution — quantiles and saturated fractions — and never as a mean. `results/*.parquet`
+distribution — quantiles and saturated fractions — and never as a mean (`test_a_bimodal_gate_is_not_summarised_as_its_mean`). `results/*.parquet`
 carries both, with the mean under the bare path name so the 30 pre-fix rows stay comparable.
+
+## Why every behavioural claim above now names a test
+
+Three documents in two days asserted behaviour the code did not have. All three were true when
+written; all three were found by accident.
+
+| document | claimed | actually |
+|---|---|---|
+| 23-MODEL-RESULTS | the heatmap reads the per-endpoint gate | `plots.py` was never changed; it would have plotted six statistics per branch as six extra branches |
+| 04-DATA | the CV refit trains on all of `train_val` | it trains on the seed-level train split |
+| 05-MODELS | `Linear(704 → 4) → sigmoid`, gates "averaged per endpoint" | both replaced by the reparameterisation |
+
+The common cause is not carelessness, it is that **prose and code have no mechanical
+relationship**. A document written at design time stays exactly as persuasive after the code
+diverges from it, and nothing fails. Reviewing prose against code catches drift only when someone
+happens to look, and the thing being reviewed is precisely the thing that reads as already
+checked.
+
+So, from 2026-12-26: a sentence in `docs/` asserting what the code *does* names the test that
+proves it, in backticks, and `ml/scripts/check_doc_claims.py` fails if that name does not exist.
+It runs in the `docs` workflow, so a rename that orphans a citation fails CI.
+
+What this does and does not buy:
+
+- **It catches the rot.** A test renamed, deleted or never written is caught the next time CI
+  runs, rather than the next time somebody reads the paragraph.
+- **It does not check that the test proves the claim.** No script can. A citation is a pointer for
+  a reader to follow, and its value is that the pointer is guaranteed to resolve.
+- **It makes an unverified claim visible rather than silent.** A behavioural sentence with no test
+  name is now conspicuous, and `[unverified]` marks one deliberately. `--report` prints both
+  counts, so the ratio is legible instead of assumed.
+
+The rule it generalises is in CLAUDE.md: new code ships with a test that *runs* it end to end,
+not one that imports it. Six things in this repository existed without ever executing — the CV
+folds, `select_epoch`, `eval/report.py`, the gate heatmap, `eval ablation` and the `__main__`
+guard. Coverage caught some. An execution test would have caught all six.

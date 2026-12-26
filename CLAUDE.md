@@ -111,6 +111,42 @@ hyperparameter tuning all happen on a validation split carved from `train_val`.
 `StandardScaler` for descriptors and any target scaler are fitted on the train fold, then applied to
 validation and test. Fitting before splitting is the most common silent leak in this field.
 
+## 7. New code ships with a test that RUNS it, not one that imports it
+
+Six things in this repository existed without ever having executed:
+
+| what | how it presented | found by |
+|---|---|---|
+| the CV folds | `--cv-folds K` featurised K folds per seed; nothing read them | writing the loop that consumes them |
+| `select_epoch` | defined, documented, called from nowhere | grepping for its callers |
+| `eval/report.py` | imported fine; the comparison table had never regenerated | a stale file timestamp |
+| the gate heatmap | rendered; plotted six statistics per branch as six extra branches | trying to render it |
+| `eval ablation` | exited 0 and printed a hardcoded block of shell | rewriting it |
+| the `__main__` guard | `python -m admet.cli <anything>` exited 0 having done nothing | a table that had not changed |
+
+Every one passed `ruff`, passed `mypy`, and was covered by tests that imported the module and
+checked a return value. **Import-and-assert proves a function is correct in isolation; it says
+nothing about whether anything calls it.** Coverage caught some of these and would not have caught
+the CV folds or `select_epoch`, both of which were exercised by unit tests while being dead in the
+pipeline.
+
+So: a unit test is necessary and is not sufficient. Any new capability also gets a test that
+drives it the way the system will — through the CLI, the training loop, or the pipeline stage that
+is supposed to invoke it — and asserts the artefact it is supposed to produce exists and is
+non-empty. Three concrete forms this takes:
+
+- **A CLI command** gets a smoke test: `--help` exits 0, impossible input exits non-zero, and a
+  cheap success path leaves a real file behind (`tests/test_cli_smoke.py`).
+- **A run artefact** is asserted after the run, not assumed from an exit status
+  (`training/artefacts.py`). A zero-byte file counts as missing, because matplotlib and pandas
+  both create the file before writing it.
+- **A behavioural claim in `docs/`** names the test that proves it, in backticks, and
+  `ml/scripts/check_doc_claims.py` fails in CI if that name does not resolve. Three documents in
+  two days asserted behaviour the code did not have.
+
+The question to ask of any new code is not "is it tested?" but **"what would fail if I deleted the
+body of this function?"** If the answer is "nothing, for a while", it is not wired in.
+
 ---
 
 ## Stack
@@ -169,9 +205,12 @@ The backend never loads a model and never installs Python. It calls `ml/serve` o
 
 1. Code written and type-hinted
 2. Unit test covering the behaviour, passing
-3. `ruff check` and `mypy` clean
-4. Config entry added if it introduces a tunable
-5. Docs updated if it changes an interface or a documented decision
+3. **A test that runs it the way the system will**, asserting the artefact it produces exists and
+   is non-empty — see §7. A passing unit test does not establish that anything calls it.
+4. `ruff check` and `mypy` clean
+5. Config entry added if it introduces a tunable
+6. Docs updated if it changes an interface or a documented decision, with each behavioural claim
+   naming the test that proves it
 
 ## When you are unsure
 

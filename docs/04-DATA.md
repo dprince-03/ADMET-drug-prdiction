@@ -324,7 +324,8 @@ untouched, so every existing number remains comparable.
 
 This section said the refit happens "on all of `train_val`". **It does not.** `admet train model
 --cv-folds K` refits on the ordinary seed-level train split — the same 447 rows any other run
-trains on — for the CV-selected number of epochs, with early stopping off.
+trains on — for the CV-selected number of epochs, with early stopping off
+(`test_the_refit_has_early_stopping_off_by_construction`).
 
 The paragraph was written when the folds were built and the loop that consumes them landed later,
 making a different choice; nothing checked the two against each other. Recorded here rather than
@@ -358,10 +359,11 @@ separate, additive change.
 | `cv3f2` | 341 | 170 | 2 | 0.7108 | — |
 | refit | 447 | 64 | 2 | 0.7889 | **0.7381** |
 
-The folds chose epoch counts 2, 12 and 3; the median is 3 and the refit ran exactly 3 epochs. Only
+The folds chose epoch counts 2, 12 and 3; the median is 3 and the refit ran exactly 3 epochs —
+note that these are counts, not the 0-based indices the checkpoints carry (`test_the_refit_gets_the_median_epoch_count_not_the_median_index`). Only
 the refit carries a test score or writes predictions — the run record holds four rows, three with
 a NaN test metric. A CV fold directory carries a test index like any other, so nothing in the data
-prevents a fold from scoring it; only the loop's `touch_test` flag does, and a test asserts it.
+prevents a fold from scoring it; only the loop's `touch_test` flag does (`test_every_fold_runs_and_none_touches_the_test_set`).
 
 **One seed of one endpoint.** 0.7381 is above the ~0.68–0.71 this endpoint has given before, but a
 single seed is not evidence that cross-validated selection helps — the fold AUROCs alone range
