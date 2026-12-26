@@ -122,8 +122,18 @@ run_probe() {
     return 1
   fi
   echo "=== probe gate health ==="
+  # Written to a FILE as well as stdout. The orchestrator's stdout goes to the screen buffer,
+  # which dies with the session and cannot be read by anything else -- so the one verdict that
+  # decides whether 88 runs proceed would exist nowhere durable. Written before the exit status
+  # is consumed, so an abort leaves its reason on disk too.
   uv run --no-sync python scripts/check_gate_health.py \
-    --results "results/ablation_${config}_scratch.parquet" --endpoint "$endpoint"
+    --results "results/ablation_${config}_scratch.parquet" --endpoint "$endpoint" \
+    > "${LOGS}/probe_health.log" 2>&1
+  local health=$?
+  cat "${LOGS}/probe_health.log"
+  echo "verdict_exit=${health} endpoint=${endpoint} config=${config} at=$(date -Is)" \
+    >> "${LOGS}/probe_health.log"
+  return $health
 }
 
 echo "=== grid start $(date -Is) ==="
