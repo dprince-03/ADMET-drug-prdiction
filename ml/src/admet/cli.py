@@ -15,6 +15,7 @@ directory. That resolved file, plus the seed, is the complete description of the
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from collections.abc import Callable
@@ -326,12 +327,26 @@ def train_model(
     smoke: bool = typer.Option(
         False, "--smoke", help="Two batches through train/val/test. Shapes and wiring only."
     ),
+    cv_folds: int = typer.Option(
+        0,
+        "--cv-folds",
+        help="Select the stopping epoch by K-fold cross-validation on train_val, then refit once "
+        "and score that. For small imbalanced endpoints whose single validation fold is too "
+        "small to select on. Needs `admet data prepare --cv-folds K` to have written the folds. "
+        "The test set is still touched exactly once per seed. 0 disables it.",
+    ),
 ) -> None:
     """Train one endpoint at one seed. Early stopping monitors validation, never test."""
     _configure_logging()
     import yaml
 
-    from admet.training.loop import result_to_row, summarise, train_one, write_results
+    from admet.training.loop import (
+        result_to_row,
+        summarise,
+        train_one,
+        train_with_cv_selection,
+        write_results,
+    )
 
     configs = Path(__file__).resolve().parents[2] / "configs"
     names = _endpoint_names(configs) if dataset == "all" else [dataset]
@@ -377,7 +392,14 @@ def train_model(
                 typer.echo(f"{name:34s} s{seed}  skipped (already recorded)")
                 continue
             entry = meta[name]
-            result = train_one(
+            # Same arguments either way; the only difference is whether the stopping epoch comes
+            # from one validation fold or from the median of K.
+            train_fn = (
+                train_one
+                if cv_folds == 0
+                else functools.partial(train_with_cv_selection, cv_folds=cv_folds)
+            )
+            result = train_fn(
                 name,
                 seed=seed,
                 task=entry["task"],

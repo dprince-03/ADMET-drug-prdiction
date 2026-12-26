@@ -133,6 +133,8 @@ class AdmetDataModule(L.LightningDataModule):
         num_workers: int = 0,
         shuffle_train: bool = True,
         task: str = "regression",
+        cv_folds: int | None = None,
+        cv_fold: int | None = None,
     ) -> None:
         super().__init__()
         self.task = task
@@ -148,6 +150,11 @@ class AdmetDataModule(L.LightningDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.shuffle_train = shuffle_train
+        # Cross-validated model selection reads `seed{N}/cv{K}_fold{F}` instead of `seed{N}`.
+        # Both carry all three splits, so a CV fold CAN serve a test set -- which is why the
+        # training loop gates testing on an explicit flag rather than on which fold it loaded.
+        self.cv_folds = cv_folds
+        self.cv_fold = cv_fold
         self._folds: dict[str, list[Data]] = {}
         self._sizes: dict[str, int] = {}
         self.target_scaler = TargetScaler(mean=0.0, std=1.0)
@@ -164,6 +171,8 @@ class AdmetDataModule(L.LightningDataModule):
                 featurised_dir=self.featurised_dir,
                 processed_dir=self.processed_dir,
                 seed=self.seed,
+                cv_folds=self.cv_folds,
+                cv_fold=self.cv_fold,
             )
             for split in SPLITS
         }

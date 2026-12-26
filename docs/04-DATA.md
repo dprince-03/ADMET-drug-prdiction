@@ -313,9 +313,57 @@ selected epochs of 1, 6, 7, 13, 14. That is selection driven by noise.
 - **It selects, it does not score.** The K fold models choose a stopping epoch —
   `splits.select_epoch` takes the **median**, not the mean, because one fold routinely stops at
   epoch 1 while another runs to 14 and a mean is dragged by that outlier. The model is then refit
-  once on all of `train_val` and the test set is touched once, per seed, per endpoint. The folds
-  are **not** ensembled: that would change the model class and make the result incomparable with
-  every single-model number in the project.
+  once and the test set is touched once, per seed, per endpoint. The folds are **not** ensembled:
+  that would change the model class and make the result incomparable with every single-model
+  number in the project.
 
 The cost is K times the featurisation and K+1 times the training per seed. The reported split is
 untouched, so every existing number remains comparable.
+
+### What the refit trains on — corrected 2026-12-26
+
+This section said the refit happens "on all of `train_val`". **It does not.** `admet train model
+--cv-folds K` refits on the ordinary seed-level train split — the same 447 rows any other run
+trains on — for the CV-selected number of epochs, with early stopping off.
+
+The paragraph was written when the folds were built and the loop that consumes them landed later,
+making a different choice; nothing checked the two against each other. Recorded here rather than
+silently reworded, because it is the second instance today of a document asserting behaviour the
+code did not have (see the gate heatmap in [23-MODEL-RESULTS](23-MODEL-RESULTS.md)).
+
+Refitting on all of `train_val` is the textbook recipe and is worth ~14% more training data on a
+640-molecule endpoint. It is **not yet done**, for a reason worth stating:
+
+- It needs a fold on disk whose train side is all of `train_val`, with its own scaler, keep-mask
+  and vocabulary fitted on those 511 rows. Reusing the seed-level fold's scaler — fitted on 447 —
+  would be the §6 leak this whole section exists to avoid.
+- That fold has no held-out rows left, so the refit runs with validation disabled and reports a
+  NaN `val_metric`. Reporting the seed-level validation score instead would be reporting a score
+  on rows the model just trained on.
+- And `n_train` would then differ from every other row in the grid, which is a real cost: the
+  benchmark's value is comparability.
+
+So the version built first is the one that changes the least — it fixes *epoch selection*, which
+is the documented problem, and leaves the training-set size alone. The train_val refit is a
+separate, additive change.
+
+### Measured, end to end, 2026-12-26
+
+`bioavailability_ma`, seed 0, `dnn`, K=3 — the first real cross-validated run:
+
+| run | n_train | n_val | best epoch | val roc-auc | test roc-auc |
+|---|---:|---:|---:|---:|---:|
+| `cv3f0` | 340 | 171 | 1 | 0.5965 | — |
+| `cv3f1` | 341 | 170 | 11 | 0.6515 | — |
+| `cv3f2` | 341 | 170 | 2 | 0.7108 | — |
+| refit | 447 | 64 | 2 | 0.7889 | **0.7381** |
+
+The folds chose epoch counts 2, 12 and 3; the median is 3 and the refit ran exactly 3 epochs. Only
+the refit carries a test score or writes predictions — the run record holds four rows, three with
+a NaN test metric. A CV fold directory carries a test index like any other, so nothing in the data
+prevents a fold from scoring it; only the loop's `touch_test` flag does, and a test asserts it.
+
+**One seed of one endpoint.** 0.7381 is above the ~0.68–0.71 this endpoint has given before, but a
+single seed is not evidence that cross-validated selection helps — the fold AUROCs alone range
+0.597 to 0.711, which is the instability this is meant to address, still visible. The comparison
+needs all five seeds against the same five without `--cv-folds`.

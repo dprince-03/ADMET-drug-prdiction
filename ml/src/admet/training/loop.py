@@ -27,6 +27,7 @@ from uuid import uuid4
 import pandas as pd
 from lightning.pytorch.callbacks import Callback
 
+from admet.data.splits import select_epoch
 from admet.eval.metrics import direction
 from admet.featurisers.minimol_embed import embedding_provenance
 from admet.seeding import seed_everything
@@ -150,8 +151,25 @@ def train_one(
     freeze_epochs: int = 2,
     stage1_lr_scale: float = 0.1,
     results_dir: Path = Path("results"),
+    cv_folds: int | None = None,
+    cv_fold: int | None = None,
+    max_epochs: int | None = None,
+    touch_test: bool = True,
 ) -> TrainResult:
-    """Train and evaluate one endpoint at one seed."""
+    """Train and evaluate one endpoint at one seed.
+
+    The last four arguments exist for cross-validated model selection and are not used by an
+    ordinary run:
+
+    * ``cv_folds`` / ``cv_fold`` read ``seed{N}/cv{K}_fold{F}`` in place of ``seed{N}``.
+    * ``max_epochs`` overrides the trainer's ceiling AND turns early stopping off, which is what
+      a refit on a selected epoch count needs: the epoch was already chosen, and stopping early
+      again would discard that choice.
+    * ``touch_test=False`` skips the test pass entirely. CLAUDE.md section 5 allows the test set
+      to be touched once per seed per endpoint, and a K-fold selection run would otherwise touch
+      it K+1 times. A CV fold directory carries a test index like any other, so nothing about the
+      data prevents this -- only this flag does.
+    """
     import lightning as L
     from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 
@@ -176,6 +194,8 @@ def train_one(
         batch_size=int(trainer_cfg.get("batch_size", 64)),
         num_workers=int(trainer_cfg.get("num_workers", 0)),
         task=task,
+        cv_folds=cv_folds,
+        cv_fold=cv_fold,
     )
     data.setup()
 
@@ -238,7 +258,10 @@ def train_one(
     callbacks: list[Any] = []
     if regime == "stage1" and freeze_epochs > 0:
         callbacks.append(FreezeEncoders(module, epochs=freeze_epochs))
-    if trainer_cfg.get("early_stopping", True):
+    # A refit on a selected epoch count must run exactly that many epochs. Early stopping
+    # would re-decide the thing cross-validation was run to decide, on the single noisy
+    # validation fold whose instability motivated the cross-validation.
+    if trainer_cfg.get("early_stopping", True) and max_epochs is None:
         callbacks.append(
             EarlyStopping(
                 monitor=monitor,
@@ -248,8 +271,12 @@ def train_one(
             )
         )
 
+    # A selection fold is tagged in the run id, the checkpoint name and the predictions
+    # filename, because a fold's artefacts must never be mistaken for a scored run's.
+    suffix = "" if cv_fold is None else f"-cv{cv_folds}f{cv_fold}"
+
     # One run, one id -- the key that joins the history, the run record and the predictions.
-    run_id = f"{dataset}-{model_name}-{regime}-seed{seed}-{uuid4().hex[:8]}"
+    run_id = f"{dataset}-{model_name}-{regime}-seed{seed}{suffix}-{uuid4().hex[:8]}"
     recorder = RunRecorder(
         run_id=run_id,
         dataset=dataset,
@@ -270,7 +297,11 @@ def train_one(
             monitor=monitor,
             mode=mode,
             save_top_k=int(trainer_cfg.get("save_top_k", 1)),
-            filename=f"{dataset}-seed{seed}-{{epoch:03d}}",
+            # The fold is in the filename. Without it a K-fold selection run writes K+1
+            # checkpoints whose names differ only by Lightning's `-v1`, `-v2` suffixes, so
+            # which file belongs to which fold is decided by write order -- and a later
+            # `--resume` against that directory cannot tell the refit from a fold.
+            filename=f"{dataset}-seed{seed}{suffix}-{{epoch:03d}}",
         )
         callbacks.append(checkpoint)
 
@@ -291,7 +322,7 @@ def train_one(
         )
 
     trainer = L.Trainer(
-        max_epochs=int(trainer_cfg.get("max_epochs", 100)),
+        max_epochs=int(trainer_cfg.get("max_epochs", 100)) if max_epochs is None else max_epochs,
         accelerator=str(trainer_cfg.get("accelerator", "auto")),
         devices=trainer_cfg.get("devices", 1),
         precision=trainer_cfg.get("precision", 32),
@@ -320,22 +351,39 @@ def train_one(
     # Test the SELECTED model, not whatever fit() left in memory. `ckpt_path="best"` reloads the
     # best-validation checkpoint; without it early stopping would be decorative and the reported
     # number would describe the last epoch.
-    trainer.test(
-        module,
-        datamodule=data,
-        ckpt_path="best" if best_path else None,
-        verbose=False,
-    )
-    test_score = float(module.test_metrics.get(metric, float("nan")))
+    if touch_test:
+        trainer.test(
+            module,
+            datamodule=data,
+            ckpt_path="best" if best_path else None,
+            verbose=False,
+        )
+        test_score = float(module.test_metrics.get(metric, float("nan")))
+    else:
+        # A selection fold reports its best epoch and its validation score and nothing else.
+        # NaN rather than 0.0: a zero would average into a leaderboard as a real score, and
+        # `summarise` would report a configuration as catastrophically bad rather than absent.
+        test_score = float("nan")
+        logger.info(
+            "%s seed %d cv%s fold %s: selection run, test set not touched",
+            dataset,
+            seed,
+            cv_folds,
+            cv_fold,
+        )
 
     recorder.flush()
-    predictions_path = write_predictions(
-        module,
-        data,
-        run_id=run_id,
-        out_dir=Path(results_dir) / "predictions",
-        trainer=trainer,
-        ckpt_path="best" if best_path else None,
+    predictions_path = (
+        None
+        if not touch_test
+        else write_predictions(
+            module,
+            data,
+            run_id=run_id,
+            out_dir=Path(results_dir) / "predictions",
+            trainer=trainer,
+            ckpt_path="best" if best_path else None,
+        )
     )
     n_params = sum(p.numel() for p in module.parameters())
     # Only for runs that actually read the vectors: every other config would carry three columns
@@ -409,6 +457,94 @@ def train_one(
         gates=json.dumps(module.test_gates),
         regime=regime,
         config=repr(dict(sorted(model_cfg.items()))),
+    )
+
+
+def train_with_cv_selection(
+    dataset: str,
+    *,
+    seed: int,
+    cv_folds: int,
+    **kwargs: Any,
+) -> TrainResult:
+    """K-fold selection of the stopping epoch, then one refit that is scored on the test set.
+
+    Why this exists. On a small imbalanced endpoint the single validation fold is too small to
+    select on: `bioavailability_ma` carves out 64 molecules at 77% positive, and the selected
+    epoch across its five seeds ranged from 1 to 14. That is not five measurements of one
+    quantity, it is five draws from a fold too small to measure it. K scaffold-disjoint folds
+    give K selections of the same quantity, and their median is stable where any single one is
+    not.
+
+    What it does, in order:
+
+    1. Train K folds, each early-stopping on its own validation side. Every fold is a complete
+       fold -- its own scaler, keep-mask and vocabulary, fitted on its train side alone.
+       **None of them touches the test set.**
+    2. Take the median of their chosen epoch counts (`select_epoch`; ties round up).
+    3. Refit once on the ordinary seed-level train split for exactly that many epochs, early
+       stopping off, and score that model on the test set.
+
+    So the test set is touched exactly once per seed per endpoint, as CLAUDE.md section 5
+    requires, no matter how large K is.
+
+    The refit trains on the same train split as an ordinary run, NOT on train+val combined. The
+    textbook recipe refits on all of train_val and would gain ~10% more data, which is worth
+    having on a 640-molecule endpoint -- but it would change `n_train` relative to every other
+    row in the grid, and comparability is the thing the benchmark is for. Doing it would also
+    need a fold on disk whose train side is all of train_val, with its own scaler and vocabulary;
+    reusing a fold fitted on a subset would leak. It is deliberately not done here rather than
+    approximated.
+
+    Returns:
+        The refit's result -- the only one of the K+1 runs carrying a test score. All K+1 are
+        written to the run record, the folds with a NaN test score and a `cv{K}f{i}` run id.
+
+    Raises:
+        ValueError: if no fold reported a stopping epoch, via `select_epoch`. Every fold failing
+            is a real failure and is not worth a silent default.
+    """
+    if cv_folds < 2:
+        raise ValueError(f"cross-validated selection needs at least 2 folds, got {cv_folds}")
+
+    chosen: list[int] = []
+    for fold in range(cv_folds):
+        fold_result = train_one(
+            dataset,
+            seed=seed,
+            cv_folds=cv_folds,
+            cv_fold=fold,
+            touch_test=False,
+            **kwargs,
+        )
+        # `best_epoch` is the 0-based epoch index parsed out of the checkpoint filename;
+        # `max_epochs` is a count. Off by one here would train every refit one epoch short,
+        # and on an endpoint whose folds stop at epoch 1 that is half the training.
+        if fold_result.best_epoch >= 0:
+            chosen.append(fold_result.best_epoch + 1)
+        else:
+            logger.warning(
+                "%s seed %d fold %d reported no best epoch; excluded from the selection",
+                dataset,
+                seed,
+                fold,
+            )
+
+    selected = select_epoch(chosen)
+    logger.info(
+        "%s seed %d: folds chose %s, refitting for %d epoch(s)",
+        dataset,
+        seed,
+        chosen,
+        selected,
+    )
+
+    return train_one(
+        dataset,
+        seed=seed,
+        max_epochs=selected,
+        touch_test=True,
+        **kwargs,
     )
 
 
