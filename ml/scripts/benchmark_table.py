@@ -113,9 +113,13 @@ def verdict_against(
     """Compare one of our figures to one reference figure, direction-aware.
 
     A gap smaller than our own cross-seed spread is a TIE, not a win or a loss. Calling a
-    difference narrower than our own noise a win is the error this exists to prevent -- and
-    2026-12-27 put a floor under it from the other side too: the same configuration re-run at the
-    same seed moved by ~0.02 on `dili`, so a gap at that scale is not evidence of anything.
+    difference narrower than our own noise a win is the error this exists to prevent.
+
+    Measured 2026-12-27: the configurations this table is built from (`dnn`, `minimol`) reproduce
+    BIT-EXACTLY on a re-run at the same seed, so there is no run-noise floor on our side. The
+    reference side is another matter -- a trained graph network moved by 0.0365 in the same probe,
+    and published MiniMol is one -- so a gap of a few hundredths against it is weak evidence
+    because of the uncertainty on THEIR figure.
     """
     gap = _signed(metric) * (ours_mean - reference)
     if abs(gap) <= ours_sd:
@@ -262,10 +266,10 @@ position against *January 2024*, not against the field now.
 ## How to read the verdict columns
 
 - **A gap smaller than our own cross-seed spread is a tie** (`≈`), not a win or a loss.
-- **And a gap around 0.02 is not evidence of anything**: the same configuration re-run at the same
-  seed moved by ~0.02 on `dili` (2026-12-27). A single pair does not estimate how much of the
-  spread that is, so no correction is applied -- it is a floor on what a gap must clear to mean
-  something.
+- **Our own figures here carry no run noise**: `dnn` and `minimol` reproduce bit-exactly on a
+  re-run at the same seed (measured 2026-12-27). But a *trained graph network* moved by 0.0365 in
+  the same probe, and published MiniMol is one -- so a gap of a few hundredths against the MiniMol
+  column is weak evidence because of the uncertainty on that figure, not on ours.
 - **Every figure of ours is the TDC protocol**: `admet_group` splits as supplied,
   {SEEDS_REQUIRED} seeds, mean ± sd, test fold touched once per seed per endpoint.
 

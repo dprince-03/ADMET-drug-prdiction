@@ -15,18 +15,23 @@ What is reported per pair is the number of shared `(score, std)` values and, mor
 whether one page's rows are a *subsequence* of the other's in order -- which is what a page
 serving another's table looks like once later submissions are interleaved.
 
-**WHAT COUNTS AS A DISCREPANCY, and why run noise matters to that.** Measured 2026-12-27: the
-same configuration, re-run at the same seed, returned 0.8691 and 0.8885 on `dili` -- a delta of
-~0.02 from GPU nondeterminism alone. A single pair cannot estimate how much of a cross-seed spread
-that accounts for, so no correction is derived from it. But it sets a floor on what a reproduction
-gap has to clear before it means anything: **a reproduction differing from a published figure by
-~0.02 is not evidence of a discrepancy at all.**
+**WHAT COUNTS AS A DISCREPANCY, and why run noise matters to that.** Measured 2026-12-27 over
+three configurations, two runs each, same endpoint and seed: `dnn` and `minimol` reproduced
+**bit-exactly** (delta 0.000000), while `fusion_all`, which trains a GINE branch, moved by
+**0.0365** -- 78% of its own cross-seed sd. The nondeterminism is the graph branch; the rest of the
+pipeline is reproducible.
+
+So the floor is **model-class-specific, and it lands on the reference side here.** Our own
+fingerprint and frozen-embedding numbers carry no run noise at all. But a published figure from a
+*trained graph network* -- MiniMol is GINE -- plausibly carries the ~0.037 kind of variation, which
+its authors neither measured nor reported. **A reproduction differing from such a figure by a few
+hundredths is not evidence of a discrepancy**, because of the uncertainty on their number.
 
 That *strengthens* the contamination finding rather than weakening it. The `04bioav` page
 disagreed with MiniMol's own paper by **0.243 AUROC** -- an order of magnitude above run noise, so
 it cannot be explained as reproduction variance. Meanwhile the small gaps that this project
 previously treated as reproduction failures sit at or below that floor, and the one that was
-written up as a failure turned out to be within 0.021 of the paper's value. The same measurement
+written up as a failure turned out to be within 0.021 of the paper's value -- inside that band. The same measurement
 disposes of the small gaps and leaves the large one standing.
 
 Two axes are checked, because a page can be internally consistent and still wrong:

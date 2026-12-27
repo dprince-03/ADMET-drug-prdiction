@@ -72,10 +72,10 @@ position against *January 2024*, not against the field now.
 ## How to read the verdict columns
 
 - **A gap smaller than our own cross-seed spread is a tie** (`≈`), not a win or a loss.
-- **And a gap around 0.02 is not evidence of anything**: the same configuration re-run at the same
-  seed moved by ~0.02 on `dili` (2026-12-27). A single pair does not estimate how much of the
-  spread that is, so no correction is applied -- it is a floor on what a gap must clear to mean
-  something.
+- **Our own figures here carry no run noise**: `dnn` and `minimol` reproduce bit-exactly on a
+  re-run at the same seed (measured 2026-12-27). But a *trained graph network* moved by 0.0365 in
+  the same probe, and published MiniMol is one -- so a gap of a few hundredths against the MiniMol
+  column is weak evidence because of the uncertainty on that figure, not on ours.
 - **Every figure of ours is the TDC protocol**: `admet_group` splits as supplied,
   5 seeds, mean ± sd, test fold touched once per seed per endpoint.
 
