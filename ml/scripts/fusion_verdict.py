@@ -91,13 +91,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from admet.eval.metrics import direction
 
+
+def _guard() -> Any:
+    """The gate-health guard, loaded as a module.
+
+    Imported rather than reimplemented so the thresholds cannot drift apart: MIN_SPREAD,
+    MAX_FRAC_SHUT and MAX_FAILING_CELLS are the guard's, not copies.
+    """
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "check_gate_health.py"
+    spec = importlib.util.spec_from_file_location("check_gate_health", path)
+    if spec is None or spec.loader is None:  # pragma: no cover - import plumbing
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["check_gate_health"] = module
+    spec.loader.exec_module(module)
+    return module
+
 # ---- pre-registered, 2026-12-27. Do not change these to fit a result. ----------------------
 MATERIAL_EFFECT = 0.5
 # THE CONSISTENCY ROUTE, added 2026-12-27 after dili landed. This project's strongest result is a
 # COUNT -- the DNN beating both learned encoders on 22 endpoints out of 22 -- not a mean, because
 # consistency was the finding. A fusion winning 7 of 7 at +0.3 sd each would be a real effect that
-# the mean criterion alone would discard: 7 of 7 in one direction is p = 0.008 under the null, and
-# 6 of 6 is p = 0.016, so the count carries inferential weight the magnitude does not.
+# the mean criterion alone would discard: 7 of 7 in one direction is p = 0.008 ONE-SIDED under the
+# null, and 6 of 6 is p = 0.016 one-sided, so the count carries inferential weight the magnitude
+# does not. These are one-sided sign tests -- defensible for a pre-registered DIRECTIONAL
+# hypothesis, since fusion is predicted to help rather than merely to differ, but they are
+# one-sided and understate by 2x if read as two-sided. Labelled, not silently halved.
 #
 # WHY ADDING A PASS ROUTE MID-SWEEP IS LEGITIMATE HERE, which it normally is not: `dili` is already
 # complete at 5 seeds and NEGATIVE (-1.50 sd; fusion 0.8216 against the DNN's 0.8700). Every route
@@ -114,6 +135,39 @@ SEEDS_REQUIRED = 5
 EXIT_PAYS = 0
 EXIT_DOES_NOT_PAY = 5
 EXIT_INSUFFICIENT = 3
+EXIT_GATE_UNHEALTHY = 6
+
+
+def gate_health(fusion: pd.DataFrame, endpoint: str) -> dict[str, Any]:
+    """Per-endpoint gate health, by the guard's own criteria.
+
+    THE CAVEAT THIS ENFORCES. The docstring above has said from the start that "a DOES NOT PAY
+    verdict over a broken run is a statement about the bug, not about fusion" -- and then computed
+    the verdict anyway, which is the caveat-as-decoration pattern this project keeps rediscovering.
+    An endpoint whose gate fails the guard no longer contributes to the primary figure at all.
+    """
+    guard = _guard()
+    rows = fusion[fusion["dataset"] == endpoint]
+    if rows.empty:
+        return {"checked": False, "healthy": False, "failing": 0, "cells": 0, "reason": "no rows"}
+    per_sample, _global_by_path, _sat = guard.read_gate_cells(rows)
+    failing = 0
+    for (_seed, _path), cell in per_sample.items():
+        # spread is p90 - p10, as the guard derives it; the cell stores the percentiles.
+        spread = float(cell["p90"]) - float(cell["p10"])
+        frac_shut = float(cell["frac_shut"])
+        if spread < guard.MIN_SPREAD or frac_shut > guard.MAX_FRAC_SHUT:
+            failing += 1
+    cells = len(per_sample)
+    fraction = (failing / cells) if cells else 1.0
+    return {
+        "checked": True,
+        "healthy": cells > 0 and fraction < guard.MAX_FAILING_CELLS,
+        "failing": failing,
+        "cells": cells,
+        "fraction": fraction,
+        "threshold": float(guard.MAX_FAILING_CELLS),
+    }
 
 
 def _signed(metric: str) -> int:
@@ -158,11 +212,16 @@ def verdict(
     """The pre-registered decision. Returns (verdict, reasons, measurements)."""
     held_out = [name for name in endpoints if name != TUNING_ENDPOINT]
     rows = compare(fusion, baseline, held_out)
-    complete = {
+    seeded = {
         name: body
         for name, body in rows.items()
         if body["seeds_fusion"] >= SEEDS_REQUIRED and body["seeds_baseline"] >= SEEDS_REQUIRED
     }
+    # The gate-health gate. An endpoint whose gate failed the guard is not a measurement of
+    # fusion, so it is withheld from the figure rather than averaged into it.
+    health = {name: gate_health(fusion, name) for name in seeded}
+    unhealthy = sorted(name for name, h in health.items() if not h["healthy"])
+    complete = {name: body for name, body in seeded.items() if health[name]["healthy"]}
     usable = [b["effect"] for b in complete.values() if b["effect"] == b["effect"]]
     mean_effect = statistics.mean(usable) if usable else float("nan")
     improved = sum(1 for e in usable if e > 0)
@@ -181,6 +240,9 @@ def verdict(
         "held_out": held_out,
         "rows": rows,
         "complete": sorted(complete),
+        "health": health,
+        "unhealthy": unhealthy,
+        "seeded": sorted(seeded),
         "missing": sorted(set(held_out) - set(complete)),
         "mean_effect": mean_effect,
         "improved": improved,
@@ -189,15 +251,19 @@ def verdict(
     }
 
     if len(usable) < MIN_ENDPOINTS_TO_DECIDE:
-        return (
-            "INSUFFICIENT DATA",
-            [
-                f"{len(usable)} of {len(held_out)} held-out endpoints complete at "
-                f"{SEEDS_REQUIRED} seeds; {MIN_ENDPOINTS_TO_DECIDE} are needed",
-                f"still missing: {', '.join(measurements['missing']) or '(none)'}",
-            ],
-            measurements,
-        )
+        reasons = [
+            f"{len(usable)} of {len(held_out)} held-out endpoints usable at "
+            f"{SEEDS_REQUIRED} seeds with a healthy gate; {MIN_ENDPOINTS_TO_DECIDE} are needed",
+            f"still missing: {', '.join(measurements['missing']) or '(none)'}",
+        ]
+        if unhealthy:
+            reasons.append(
+                f"WITHHELD for gate health: {', '.join(unhealthy)}. These ran to "
+                f"{SEEDS_REQUIRED} seeds but their per-sample gate failed the guard, so they "
+                "measure the bug and not fusion"
+            )
+            return "GATE UNHEALTHY", reasons, measurements
+        return "INSUFFICIENT DATA", reasons, measurements
 
     # Two routes to CONTINUE, reported on both axes whatever the outcome.
     if mean_effect >= MATERIAL_EFFECT:
@@ -219,8 +285,8 @@ def verdict(
                 f"CONSISTENCY route: positive on ALL {len(usable)} held-out endpoints with mean "
                 f"{mean_effect:+.2f} sd >= {CONSISTENCY_MIN_MEAN}",
                 f"all-in-one-direction on {len(usable)} endpoints is p = "
-                f"{0.5 ** len(usable):.3f} under the null; the count carries the inference here, "
-                "not the magnitude",
+                f"{0.5 ** len(usable):.3f} ONE-SIDED (sign test, directional hypothesis) under "
+                "the null; the count carries the inference here, not the magnitude",
                 "continue: fusion_all becomes a candidate for the 22-endpoint benchmark table",
             ],
             measurements,
@@ -301,15 +367,24 @@ def main(argv: list[str] | None = None) -> int:
     print(f"baseline : {baseline_path}  model={args.baseline_model} ({len(baseline)} rows)")
     print(f"excluded : {measurements['excluded']} (the endpoint the gate was built on)")
     print()
-    print(f"{'endpoint':32s} {'metric':9s} {'raw':>9s} {'pooled sd':>10s} {'effect':>9s}")
+    print(
+        f"{'endpoint':32s} {'metric':9s} {'raw':>9s} {'pooled sd':>10s} {'effect':>9s}  gate"
+    )
     for name in measurements["held_out"]:
         body = measurements["rows"].get(name)
         if body is None:
             print(f"{name:32s} {'-':9s} {'-':>9s} {'-':>10s} {'pending':>9s}")
             continue
+        h = measurements["health"].get(name)
+        if h is None:
+            mark = ""
+        elif h["healthy"]:
+            mark = f"  ok {h['failing']}/{h['cells']}"
+        else:
+            mark = f"  FAIL {h['failing']}/{h['cells']} -- WITHHELD"
         print(
             f"{name:32s} {body['metric_name']!s:9s} {body['raw_gain']:+9.4f} "
-            f"{body['pooled_sd']:10.4f} {body['effect']:+9.2f}"
+            f"{body['pooled_sd']:10.4f} {body['effect']:+9.2f}{mark}"
         )
     print()
     print("PRIMARY FIGURE -- standardised, tuning endpoint excluded")
@@ -333,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         "FUSION PAYS": EXIT_PAYS,
         "FUSION DOES NOT PAY": EXIT_DOES_NOT_PAY,
         "INSUFFICIENT DATA": EXIT_INSUFFICIENT,
+        "GATE UNHEALTHY": EXIT_GATE_UNHEALTHY,
     }[outcome]
 
 

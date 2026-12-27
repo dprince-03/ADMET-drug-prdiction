@@ -155,6 +155,7 @@ Its bugs do not announce themselves; they present as *nothing happening*. Twice 
 |---|---|---|
 | `eval ablation` | hardcoded paths, no `--results`, no `--dry-run` | exited 0 and printed a block of shell |
 | `run_grid.sh --wait-for` | waited for `22/22`, a **success-only** trigger | a wave that ended at 20/22 meant the queued wave never started, the 48-hour deadline expired, and nothing on disk said so |
+| `run_grid.sh` gate health | the guard runs only under `--probe-endpoint`, which defaults to empty | the systemd unit omitted it, so 30 runs across 6 endpoints went unchecked — and 5 of the 6 would have failed the 33% halt threshold |
 
 Both passed review. Both were unreachable by any test, because every path they touched was a
 literal — a results directory, a log file, a completion condition — so there was no way to drive
@@ -173,6 +174,12 @@ unit-tested in the ordinary way:
   (`tests/test_grid_terminal_trigger.py`).
 
 Until all three exist, the script is not done, whatever it does when run by hand.
+
+**And a halt condition that is opt-in is not a halt condition.** The third row above is the
+invocation one level up having no test: the guard was correct, tested, and wired to a flag nobody
+passed. Anything that can stop the run defaults to **on**, and the thing that launches it is
+covered by a test asserting the guard actually ran — the artefact being a fresh entry in its log,
+per §7b.
 
 ## 7b. A process terminating is not evidence that work happened
 
@@ -206,6 +213,20 @@ was 0. Concretely:
 
 The question to ask of any runner is: **if the thing it calls were deleted, would this still print
 success?** For all three above, the answer was yes.
+
+**The clearest statement of the rule is the fourth occurrence, which happened while enforcing it.**
+Minutes after this section was written, the doc gate was run as
+`check_doc_claims.py ... 2>&1 | tail -3` and reported clean. It was not clean: a test had just been
+renamed, the gate had caught the dangling citation and exited 1, and `tail -3` had scrolled the
+failure off the top. The output *looked* fine, so the gate was recorded as passing.
+
+Checking that output looks right is not checking that a gate passed. **Read the exit status.** A
+pipeline's status is its last command's, so `cmd | tail` reports `tail`'s success and discards
+`cmd`'s — use `${PIPESTATUS[0]}`, `set -o pipefail`, or redirect to a file and check `$?` before
+reading it. The same mistake sits one level up from the three above, and it is the one most likely
+to recur, because it feels like verification while being the opposite: the three above were runners
+trusting an exit code they never read, and this was a reader trusting output it never checked the
+code for.
 
 **And a trigger waits for a terminal state, never for success.** "All 22 present" is not the
 condition; "all 22 present, or the upstream job has stopped" is. Anything downstream of a

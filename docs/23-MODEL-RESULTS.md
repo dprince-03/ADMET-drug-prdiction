@@ -1037,6 +1037,118 @@ failure recorded rather than the threshold moved. The reason for leaving it is i
 for not moving it now is that a threshold adjusted after seeing the number it rejected is not a
 threshold.
 
+### DRAFT -- the fusion result
+
+*Drafted 2026-12-27 while the sweep was still running, deliberately: the criterion runs to 6
+endpoints and reports whatever it reports, and a write-up assembled after a verdict lands is a
+write-up assembled around it. Everything below the PENDING marker is written; the conclusion is
+not, and is not to be guessed.*
+
+**The question.** Does fusion beat the plain fingerprint DNN? `fusion_all` is the only
+configuration carrying the descriptor/DNN branch alongside the GNN, BiLSTM and CNN branches, so it
+is the only one that can answer it. `gnn_lstm` fuses two branches that both lose to the DNN on 22
+endpoints out of 22; whatever it returns, it cannot settle this.
+
+**The design.** Eight endpoints, pre-registered in `configs/sweep/architecture_8.yaml` before
+launch: two per metric, spanning 423 to 10,794 molecules. Five seeds each, TDC splits as supplied.
+`caco2_wang` is held out of every aggregate as the gate's development endpoint, so the primary
+figure is over 7. Scored as the mean standardised effect against our own `dnn` under the identical
+protocol — standardised because the 8 endpoints carry four different metrics and a mean of raw
+differences across four scales is not a quantity.
+
+**The decision rule, fixed before any data**: ≥ +0.5 sd continues to the 22-endpoint benchmark
+table; below that, fusion is written up as a negative result per CLAUDE.md §4 and the architecture
+question is closed. Reported on three axes — magnitude, consistency, harm — with the awkward band
+(direction right, magnitude immaterial) pre-registered as a stop.
+
+**Where the evidence stands, and why no number here is a result yet.** Five of the seven held-out
+endpoints have reached 5 seeds. **Four of the five fail the gate-health guard**, so they measure a
+broken gate rather than fusion, and the criterion withholds them and returns `GATE UNHEALTHY`
+rather than a verdict. One endpoint, `lipophilicity_astrazeneca`, has a healthy gate; one endpoint
+is not six.
+
+The per-endpoint effects are recorded in the preceding section for diagnosis, not as findings.
+Taking any of them as the answer would be the §1 hypothesis error with the sign flipped: a
+plausible story about fusion underperforming is available, and the thing it would explain has not
+been shown to exist.
+
+> **An arithmetic note, now superseded, recorded because it was made.** With three endpoints
+> complete, the remaining four needed to average **+1.17 sd** for the magnitude route to pass —
+> above anything measured outside the tuning endpoint, which is why this draft was started before
+> the verdict rather than after. That figure assumed all seven endpoints would count. Four are now
+> withheld for gate health, so the magnitude route cannot be computed at all on the present data,
+> and the number no longer describes the situation. It is not a prediction that was tested.
+
+<!-- PENDING: the conclusion. Do not write this section until fusion_verdict.py returns an
+     outcome other than GATE UNHEALTHY or INSUFFICIENT DATA. It currently returns GATE UNHEALTHY
+     (exit 6) over 1 usable endpoint of 7. Writing a conclusion before then means writing it
+     against partial, gate-broken data -- which is the thing this draft exists to avoid. -->
+
+#### PENDING -- the verdict
+
+**Not yet written.** `scripts/fusion_verdict.py` returns `GATE UNHEALTHY` (exit 6): one usable
+held-out endpoint of seven, six needed. This section stays empty until the criterion returns
+`FUSION PAYS` or `FUSION DOES NOT PAY` over runs with a healthy gate. The decision rule is already
+fixed above, so when the verdict arrives this section records which branch of it fired and nothing
+more.
+
+### fusion_all's gate failed the project's own health guard, and nobody checked
+
+Found 2026-12-27 by health-checking `dili` before letting its **−1.50 sd** count as evidence of
+harm. It does not count: the runs it comes from fail the guard that has been in the repository
+since the gate was built.
+
+| endpoint | failing cells | verdict |
+|---|---:|---|
+| `lipophilicity_astrazeneca` | 5/20 (25%) | ok |
+| `cyp2c9_substrate_carbonmangels` | 7/20 (35%) | **FAIL** |
+| `half_life_obach` | 9/20 (45%) | **FAIL** |
+| `caco2_wang` | 10/20 (50%) | **FAIL** |
+| `dili` | 10/20 (50%) | **FAIL** |
+| `clearance_microsome_az` | 13/20 (65%) | **FAIL** |
+
+Halt threshold is 33%. **Five of six completed endpoints fail it.**
+Source: `scripts/check_gate_health.py --results results/ablation_fusion_all_scratch.parquet
+--endpoint <name>`, counts reproduced by `test_gate_health_agrees_with_the_guard_on_the_real_record`.
+
+**Why it went unchecked.** The guard is wired into `run_grid.sh`'s *probe* step, which runs only
+when `--probe-endpoint` is passed. `PROBE_ENDPOINT` defaults to empty, and the systemd unit written
+on 2026-12-27 does not pass it. So the guard never ran: `artifacts/runs/logs/probe_health.log` is
+dated 2026-12-26, from the previous sweep. A halt condition that is opt-in is not a halt condition
+— §7a again, one level up: the *invocation* had no test.
+
+**Two distinct faults in the runs themselves:**
+
+- **The `descriptors` path is pinned fully open** on `dili` seeds 0, 2 and 3 — spread ≈ 0.000,
+  `frac_shut` 0.000, saturation 1.000. It is not routing; it is a constant. That is the branch
+  carrying the DNN, so on those seeds the comparison is not "gated fusion against the DNN".
+- **`dili` seed 4 selected a checkpoint from inside the warmup hold.** `gate_warmup_epochs: 5`
+  holds every gate at exactly 0.5; seed 4's `best_epoch` is **2**. Every gate statistic for that
+  seed reads exactly 0.5 — not a collapse, the *initialisation*, held there deliberately. So for
+  seed 4 `fusion_all` is an equal-weight fusion with no gate at all. It scored 0.8515, the
+  second-best of the five.
+
+> **The −1.50 sd is therefore an artefact, and it was on its way into the write-up as a finding.**
+> That is the §1 "too-good" rule running in reverse: the rule says audit a result that flatters
+> you, and the same scepticism is owed to one that condemns a component, because a broken run
+> produces a bad number just as readily as a leak produces a good one.
+>
+> Source: `gates` column of `results/ablation_fusion_all_scratch.parquet`, `dili`, all 5 seeds;
+> `best_epoch` from the same rows; `gate_warmup_epochs` from `configs/model/fusion_all.yaml`.
+
+**The verdict now enforces the caveat it already carried.** `fusion_verdict.py` has said from the
+first commit that "a DOES NOT PAY verdict over a broken run is a statement about the bug, not about
+fusion" — and then computed the verdict anyway, which is a caveat as decoration. An endpoint whose
+gate fails the guard is now **withheld from the primary figure** and the run returns
+`GATE UNHEALTHY` (exit 6) rather than any verdict
+(`test_an_unhealthy_endpoint_is_withheld_not_averaged`,
+`test_a_material_gain_over_a_broken_gate_is_not_a_pass`).
+
+**The filter is not outcome-aligned, which is the thing to check about any filter.** It withholds
+`clearance_microsome_az` at **+1.87 sd** — the largest positive effect in the sweep, on the worst
+gate of the six — as readily as it withholds `dili` at −1.50. It removes the best evidence *for*
+fusion and the worst evidence *against* it (`test_withholding_is_not_outcome_aligned`).
+
 ### The stopping condition for the fusion track, fixed before fusion_all landed
 
 Pre-registered 2026-12-27 in `ml/scripts/fusion_verdict.py`, written while `fusion_all` had zero
@@ -1061,24 +1173,33 @@ different claim from being useless there, and folding it into the mean would era
 **Why a consistency route exists.** This project's strongest result is a **count** — the DNN
 beating both learned encoders on 22 endpoints out of 22 — not a mean, because consistency *was*
 the finding. A fusion winning 7 of 7 at +0.3 sd each would be a real effect that a mean-only
-criterion discards: all-in-one-direction on 7 endpoints is p = 0.008 under the null, and on 6 it is
-p = 0.016. The count carries inferential weight the magnitude does not
+criterion discards: all-in-one-direction on 7 endpoints is **p = 0.008 one-sided** under the null,
+and on 6 it is **p = 0.016 one-sided**. Both are one-sided sign tests, defensible for a
+pre-registered directional hypothesis — fusion is predicted to *help*, not merely to differ — but
+they are one-sided, and read as two-sided they understate by a factor of 2. The count carries
+inferential weight the magnitude does not
 (`test_the_consistency_route_passes_a_small_but_universal_gain`). It requires *every* endpoint, not
 most — the inference comes from there being no exceptions
 (`test_the_consistency_route_needs_all_positive_not_most`).
 
-> **Adding a pass route while the sweep is running is normally the move pre-registration forbids,
-> and here it is admissible for one specific reason.** `dili` is already complete at 5 seeds and
-> negative — fusion 0.8216 against the DNN's 0.8700, **−1.50 sd**. Every consistency route requires
-> every held-out endpoint to be positive, so the route is **already arithmetically unreachable for
-> this run**, whatever the remaining four endpoints do. It can only make a future verdict stricter;
-> it cannot flip this STOP to CONTINUE.
+> **WITHDRAWN the same day it was made.** The argument for adding a pass route mid-sweep was:
+> `dili` is complete and negative (−1.50 sd), every consistency route needs *every* held-out
+> endpoint positive, therefore the route is already unreachable and can only make a future verdict
+> stricter.
 >
-> That is the test rather than the argument, and it is asserted against the committed record, not a
-> fixture: `test_the_consistency_route_cannot_rescue_this_run`.
+> **That argument is void.** `dili`'s five runs fail the gate-health guard — 10 of 20 cells — so
+> its −1.50 sd is not a measurement of fusion, and an unreachability claim resting on a withheld
+> number is not a claim. See the section below.
 >
-> Source: `results/ablation_fusion_all_scratch.parquet` against
-> `results/ablation.parquet` (`model=dnn`), `dili`, 5 seeds each.
+> What is true instead: the health gate makes the question **moot for this sweep**. With four of
+> five completed endpoints withheld, no route can return a verdict here — not magnitude, not
+> consistency. A relaunched sweep over a repaired gate is a fresh pre-registration in which the
+> consistency route is declared *before* any data, which is where it belongs. The route therefore
+> stands for future sweeps and decides nothing about this one
+> (`test_the_consistency_route_argument_was_withdrawn_and_the_sweep_yields_no_verdict`).
+>
+> The reasoning *for* a consistency axis never depended on `dili` and is unaffected: a count is the
+> right instrument when consistency is the finding. Only the mid-sweep admissibility argument fell.
 
 **What DOES NOT PAY means, and what it does not.** *Corrected 2026-12-27, the same day it was
 written.* It retires fusion and settles the **architecture** question, written up as a negative

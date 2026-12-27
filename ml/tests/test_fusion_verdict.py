@@ -8,9 +8,12 @@ fixture records, because a decision procedure that cannot be pointed at fixtures
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -31,12 +34,42 @@ EIGHT = [
 OFFSETS = [-0.03, -0.01, 0.0, 0.01, 0.03]
 
 
-def _frame(model: str, *, shift: float, only: list[str] | None = None) -> pd.DataFrame:
+PATHS = ("gnn", "lstm", "cnn", "descriptors")
+
+
+def _gates(*, healthy: bool) -> str:
+    """A gates payload the guard can read.
+
+    healthy: wide spread (p90-p10 = 0.8) and little shutting, so every cell passes.
+    unhealthy: spread 0.0 and frac_shut 1.0, so every cell fails on both criteria.
+    """
+    body: dict[str, float] = {}
+    for path in PATHS:
+        body[f"gate_{path}"] = 0.5
+        body[f"gate_{path}_p10"] = 0.1 if healthy else 0.5
+        body[f"gate_{path}_p50"] = 0.5
+        body[f"gate_{path}_p90"] = 0.9 if healthy else 0.5
+        body[f"gate_{path}_frac_shut"] = 0.05 if healthy else 1.0
+        body[f"gate_{path}_frac_open"] = 0.05
+        body[f"gate_{path}_saturation"] = 0.1
+        body[f"global_gate_{path}"] = 0.6
+    return json.dumps(body)
+
+
+def _frame(
+    model: str,
+    *,
+    shift: float,
+    only: list[str] | None = None,
+    healthy: bool = True,
+    unhealthy_endpoints: set[str] | None = None,
+) -> pd.DataFrame:
     rows = []
     for name, metric, base in EIGHT:
         if only is not None and name not in only:
             continue
         sign = -1 if metric == "mae" else 1
+        ok = healthy and not (unhealthy_endpoints and name in unhealthy_endpoints)
         for seed, offset in enumerate(OFFSETS):
             rows.append(
                 {
@@ -47,6 +80,7 @@ def _frame(model: str, *, shift: float, only: list[str] | None = None) -> pd.Dat
                     "model": model,
                     "n_train": 1000,
                     "n_test": 200,
+                    "gates": _gates(healthy=ok),
                 }
             )
     return pd.DataFrame(rows)
@@ -199,45 +233,44 @@ def test_the_consistency_route_needs_all_positive_not_most(tree: Path) -> None:
     assert "not all, so the consistency route is out" in text
 
 
-def test_the_consistency_route_cannot_rescue_this_run() -> None:
-    """THE LEGITIMACY TEST for adding a pass route while the sweep is running.
+def test_the_consistency_route_argument_was_withdrawn_and_the_sweep_yields_no_verdict() -> None:
+    """WITHDRAWN 2026-12-27, the same day it was made.
 
-    Adding a new way to CONTINUE mid-sweep is normally the exact move pre-registration forbids.
-    It is admissible here only because it is already arithmetically unreachable: `dili` is
-    complete at 5 seeds and NEGATIVE, every consistency route requires EVERY held-out endpoint to
-    be positive, so the route cannot fire for this run whatever else arrives. It can make a future
-    verdict stricter; it cannot flip this STOP to CONTINUE.
+    The consistency route was added after data had started arriving. The argument offered for
+    that being admissible was: `dili` is complete and negative, every consistency route needs
+    every held-out endpoint positive, therefore the route is already unreachable and can only
+    make a future verdict stricter.
 
-    Asserted against the committed record rather than a fixture, because the claim is about this
-    run specifically. Skipped if the record is absent.
+    THAT ARGUMENT IS VOID. dili's five runs fail the gate-health guard (10 of 20 cells), so its
+    -1.50 sd is not a measurement of fusion and cannot be leaned on to bound anything. An
+    unreachability claim resting on a withheld number is not a claim.
+
+    What is true instead, and what this asserts: the health gate makes the question moot for this
+    sweep. With four of five completed endpoints withheld, NO route can return a verdict here --
+    not magnitude, not consistency. A relaunched sweep over a fixed gate is a fresh
+    pre-registration where the consistency route is declared before any data, which is where it
+    belongs. So the route stands for future sweeps and decides nothing about this one.
     """
-    import importlib.util
-
     record = Path(__file__).resolve().parents[1] / "results/ablation_fusion_all_scratch.parquet"
     baseline_path = Path(__file__).resolve().parents[1] / "results/ablation.parquet"
     if not record.is_file() or not baseline_path.is_file():
         pytest.skip("records not present")
-
-    spec = importlib.util.spec_from_file_location("fusion_verdict", _SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["fusion_verdict"] = module
-    spec.loader.exec_module(module)
-
+    fv = _load_fv()
     fusion = pd.read_parquet(record)
     if "dili" not in set(fusion["dataset"]):
         pytest.skip("dili has not landed yet")
     baseline_all = pd.read_parquet(baseline_path)
     baseline = baseline_all[baseline_all["model"] == "dnn"]
-
-    names = module.selection(
+    names = fv.selection(
         Path(__file__).resolve().parents[1] / "configs/sweep/architecture_8.yaml"
     )
-    _, _, measurements = module.verdict(fusion, baseline, names)
+    outcome, _reasons, measurements = fv.verdict(fusion, baseline, names)
 
-    assert measurements["rows"]["dili"]["effect"] < 0, "dili is the reason the route is unreachable"
-    assert measurements["all_positive"] is False
-    assert "dili" in measurements["harmful"]
+    # dili's gate failed the guard, so it is withheld and its sign bounds nothing.
+    assert fv.gate_health(fusion, "dili")["healthy"] is False
+    assert "dili" in measurements["unhealthy"]
+    # And no route can decide this sweep either way.
+    assert outcome not in {"FUSION PAYS", "FUSION DOES NOT PAY"}
 
 
 def test_harm_is_tracked_separately_and_not_folded_into_the_mean(tree: Path) -> None:
@@ -274,3 +307,97 @@ def test_the_consistency_thresholds_are_pinned() -> None:
     spec.loader.exec_module(module)
     assert module.CONSISTENCY_MIN_MEAN == 0.25
     assert module.HARMFUL_EFFECT == -0.5
+
+
+# ── the gate-health gate ────────────────────────────────────────────────────────
+# The docstring promised from the start that "a DOES NOT PAY verdict over a broken run is a
+# statement about the bug, not about fusion" -- and then computed the verdict anyway. These pin
+# the caveat as enforced behaviour rather than prose.
+def _load_fv() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("fusion_verdict", _SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["fusion_verdict"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_gate_health_agrees_with_the_guard_on_the_real_record() -> None:
+    """THE TEST THAT CAUGHT THE BUG. The first implementation read a 'spread' key the cell does
+    not have, took the 0.0 default, and so reported every one of 20 cells failing for every
+    endpoint -- including the one the guard passes. A health check stuck on FAIL looks
+    conservative and silently withholds everything, so it is pinned against the guard's own count
+    rather than against a hand-written expectation.
+    """
+    record = Path(__file__).resolve().parents[1] / "results/ablation_fusion_all_scratch.parquet"
+    guard = Path(__file__).resolve().parents[1] / "scripts" / "check_gate_health.py"
+    if not record.is_file():
+        pytest.skip("record not present")
+    fv = _load_fv()
+    fusion = pd.read_parquet(record)
+
+    checked = 0
+    for name, group in fusion.groupby("dataset"):
+        if len(group) < 5:
+            continue
+        done = subprocess.run(
+            [sys.executable, str(guard), "--results", str(record), "--endpoint", str(name)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        match = re.search(r"(\d+)/(\d+) cells failing", done.stdout + done.stderr)
+        assert match, f"guard printed no count for {name}"
+        mine = fv.gate_health(fusion, str(name))
+        assert (mine["failing"], mine["cells"]) == (int(match.group(1)), int(match.group(2))), name
+        checked += 1
+    assert checked >= 1, "no endpoint had 5 seeds to check"
+
+
+def test_an_unhealthy_endpoint_is_withheld_not_averaged(tree: Path) -> None:
+    _frame("fusion_all", shift=0.03, healthy=False).to_parquet(
+        tree / "results" / "ablation_fusion_all_scratch.parquet"
+    )
+    code, text = _run(tree)
+    assert code == 6, text
+    assert "GATE UNHEALTHY" in text
+    assert "WITHHELD for gate health" in text
+    assert "measure the bug and not fusion" in text
+
+
+def test_a_material_gain_over_a_broken_gate_is_not_a_pass(tree: Path) -> None:
+    """The dangerous direction. A big positive effect from runs whose gate failed must not
+    report FUSION PAYS -- that is an artefact promoted to a finding."""
+    _frame("fusion_all", shift=0.05, healthy=False).to_parquet(
+        tree / "results" / "ablation_fusion_all_scratch.parquet"
+    )
+    code, text = _run(tree)
+    assert code == 6, text
+    assert "FUSION PAYS" not in text
+
+
+def test_withholding_is_not_outcome_aligned(tree: Path) -> None:
+    """The filter must not be a convenient one. Here the unhealthy endpoints are the two BEST
+    performers, so withholding them removes evidence favourable to fusion -- which is what
+    happened on the real record, where clearance_microsome_az at +1.87 sd was withheld."""
+    good = ["dili", "half_life_obach"]
+    rest = [n for n, _, _ in EIGHT if n not in {*good, "caco2_wang"}]
+    frames = [
+        _frame("fusion_all", shift=0.05, only=good, healthy=False),
+        _frame("fusion_all", shift=0.0, only=rest, healthy=True),
+    ]
+    pd.concat(frames).to_parquet(tree / "results" / "ablation_fusion_all_scratch.parquet")
+    _, text = _run(tree)
+    for name in good:
+        assert f"{name}" in text
+    assert "WITHHELD" in text
+
+
+def test_a_healthy_gate_still_decides(tree: Path) -> None:
+    """The health gate must not withhold everything -- it has to let a clean run through."""
+    _write_fusion(tree, shift=0.03)
+    code, text = _run(tree)
+    assert code == 0, text
+    assert "FUSION PAYS" in text
