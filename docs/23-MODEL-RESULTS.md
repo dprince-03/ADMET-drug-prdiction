@@ -1048,10 +1048,46 @@ that can test whether fusion beats the baseline. The project's conclusion rests 
 **Primary figure:** the mean standardised effect of `fusion_all` against `dnn` across the
 pre-registered 8 endpoints with `caco2_wang` held out, leaving 7.
 
-| | |
-|---|---|
-| **effect ≥ +0.5 sd** | **FUSION PAYS.** Continue; run the 22-endpoint benchmark table for `fusion_all` |
-| **effect < +0.5 sd** | **FUSION DOES NOT PAY.** Written up as a negative result per CLAUDE.md §4 — not buried — `ml/` is declared done, and the work moves to the serving layer |
+| route | condition | outcome |
+|---|---|---|
+| **MAGNITUDE** | mean effect ≥ **+0.5 sd** | FUSION PAYS |
+| **CONSISTENCY** | **every** held-out endpoint positive, mean ≥ **+0.25 sd** | FUSION PAYS |
+| — | otherwise | **FUSION DOES NOT PAY** |
+
+A third axis, **HARM**, is reported and is deliberately *not* a route: endpoints where fusion is
+materially **worse** than the baseline (≤ −0.5 sd). Fusion being actively harmful somewhere is a
+different claim from being useless there, and folding it into the mean would erase the distinction.
+
+**Why a consistency route exists.** This project's strongest result is a **count** — the DNN
+beating both learned encoders on 22 endpoints out of 22 — not a mean, because consistency *was*
+the finding. A fusion winning 7 of 7 at +0.3 sd each would be a real effect that a mean-only
+criterion discards: all-in-one-direction on 7 endpoints is p = 0.008 under the null, and on 6 it is
+p = 0.016. The count carries inferential weight the magnitude does not
+(`test_the_consistency_route_passes_a_small_but_universal_gain`). It requires *every* endpoint, not
+most — the inference comes from there being no exceptions
+(`test_the_consistency_route_needs_all_positive_not_most`).
+
+> **Adding a pass route while the sweep is running is normally the move pre-registration forbids,
+> and here it is admissible for one specific reason.** `dili` is already complete at 5 seeds and
+> negative — fusion 0.8216 against the DNN's 0.8700, **−1.50 sd**. Every consistency route requires
+> every held-out endpoint to be positive, so the route is **already arithmetically unreachable for
+> this run**, whatever the remaining four endpoints do. It can only make a future verdict stricter;
+> it cannot flip this STOP to CONTINUE.
+>
+> That is the test rather than the argument, and it is asserted against the committed record, not a
+> fixture: `test_the_consistency_route_cannot_rescue_this_run`.
+>
+> Source: `results/ablation_fusion_all_scratch.parquet` against
+> `results/ablation.parquet` (`model=dnn`), `dili`, 5 seeds each.
+
+**What DOES NOT PAY means, and what it does not.** *Corrected 2026-12-27, the same day it was
+written.* It retires fusion and settles the **architecture** question, written up as a negative
+result per CLAUDE.md §4. It does **not** declare `ml/` done. The 22-endpoint **benchmark table for
+the winning configuration is still owed** — a stop here settles "does fusion beat our own DNN", and
+the write-up rests on a claim against **published TDC numbers**, which only that table supports.
+`dnn` and `minimol` already have all 22 endpoints at 5 seeds, so what is missing is the generated
+comparison against the published figures, not further training
+(`test_a_stop_routes_to_the_benchmark_table_not_to_serving`).
 
 > **The awkward band resolves to STOP, and fixing that now is the entire point.** A small positive
 > effect — say +0.2 sd, direction right, magnitude immaterial — is the most tempting outcome
@@ -1063,7 +1099,7 @@ pre-registered 8 endpoints with `caco2_wang` held out, leaving 7.
 > fingerprint and two dense layers, the honest write-up is that it did not pay.
 >
 > Source: thresholds pinned by `test_the_thresholds_are_the_ones_pre_registered`; `STOP` is
-> reachable by `test_no_gain_says_stop_and_declare_ml_done` and `test_a_loss_says_stop`.
+> reachable by `test_no_gain_says_stop` and `test_a_loss_says_stop`.
 
 **0.5 sd is adopted, not invented.** It is the materiality bar already in force here for a
 standardised effect, carried over unchanged from the warmup criterion — which is precisely the kind

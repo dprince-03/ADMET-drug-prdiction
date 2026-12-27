@@ -28,10 +28,20 @@ THE DECISION, FIXED IN ADVANCE
 Primary figure: the mean standardised effect of `fusion_all` against `dnn` across the
 pre-registered 8 endpoints WITH `caco2_wang` EXCLUDED, leaving 7.
 
-  effect >= +0.5 sd    FUSION PAYS. Continue, and run the benchmark table.
-  effect <  +0.5 sd    FUSION DOES NOT PAY. Per CLAUDE.md 4 this is written up as a NEGATIVE
-                       RESULT, not buried: ml/ is declared done and the work moves to the
-                       serving layer.
+  MAGNITUDE route      mean effect >= +0.5 sd                       -> FUSION PAYS
+  CONSISTENCY route    EVERY held-out endpoint positive, mean >= +0.25 -> FUSION PAYS
+  otherwise            FUSION DOES NOT PAY
+
+A third axis, HARM, is reported and is not a route: endpoints where fusion is materially WORSE
+than the baseline (<= -0.5 sd). Fusion being actively harmful somewhere is a different claim from
+being useless there, and it is tracked separately rather than folded into the mean.
+
+WHAT "DOES NOT PAY" MEANS, and what it does NOT mean. It retires fusion and settles the
+architecture question, written up as a negative result per CLAUDE.md 4. It does NOT declare ml/
+done. The 22-endpoint BENCHMARK TABLE for the winning configuration is still owed: a stop here
+settles "does fusion beat our own DNN", and the write-up rests on a claim against published TDC
+numbers, which only that table supports. `dnn` and `minimol` already have all 22 endpoints at 5
+seeds; what is missing is the generated comparison against the published figures.
 
 **The awkward band resolves to STOP, and that is the point of fixing it now.** A small positive
 effect -- say +0.2 sd, direction right, magnitude immaterial -- is the single most tempting
@@ -83,6 +93,20 @@ from admet.eval.metrics import direction
 
 # ---- pre-registered, 2026-12-27. Do not change these to fit a result. ----------------------
 MATERIAL_EFFECT = 0.5
+# THE CONSISTENCY ROUTE, added 2026-12-27 after dili landed. This project's strongest result is a
+# COUNT -- the DNN beating both learned encoders on 22 endpoints out of 22 -- not a mean, because
+# consistency was the finding. A fusion winning 7 of 7 at +0.3 sd each would be a real effect that
+# the mean criterion alone would discard: 7 of 7 in one direction is p = 0.008 under the null, and
+# 6 of 6 is p = 0.016, so the count carries inferential weight the magnitude does not.
+#
+# WHY ADDING A PASS ROUTE MID-SWEEP IS LEGITIMATE HERE, which it normally is not: `dili` is already
+# complete at 5 seeds and NEGATIVE (-1.50 sd; fusion 0.8216 against the DNN's 0.8700). Every route
+# below requires EVERY held-out endpoint to be positive, so this route is already arithmetically
+# unreachable for this run. It can therefore only make a future verdict stricter or leave this one
+# unchanged -- it cannot flip STOP to CONTINUE. That is the test, and
+# test_the_consistency_route_cannot_rescue_this_run asserts it against the real record.
+CONSISTENCY_MIN_MEAN = 0.25
+HARMFUL_EFFECT = -0.5
 TUNING_ENDPOINT = "caco2_wang"
 MIN_ENDPOINTS_TO_DECIDE = 6
 SEEDS_REQUIRED = 5
@@ -143,8 +167,17 @@ def verdict(
     mean_effect = statistics.mean(usable) if usable else float("nan")
     improved = sum(1 for e in usable if e > 0)
 
+    harmful = sorted(
+        name
+        for name, body in complete.items()
+        if body["effect"] == body["effect"] and body["effect"] <= HARMFUL_EFFECT
+    )
+
     measurements: dict[str, Any] = {
         "excluded": TUNING_ENDPOINT,
+        "harmful": harmful,
+        "positive": improved,
+        "all_positive": bool(usable) and improved == len(usable),
         "held_out": held_out,
         "rows": rows,
         "complete": sorted(complete),
@@ -166,21 +199,44 @@ def verdict(
             measurements,
         )
 
+    # Two routes to CONTINUE, reported on both axes whatever the outcome.
     if mean_effect >= MATERIAL_EFFECT:
         return (
             "FUSION PAYS",
             [
-                f"mean standardised effect {mean_effect:+.2f} sd >= {MATERIAL_EFFECT}",
-                f"improved on {improved} of {len(usable)} held-out endpoints",
-                "continue: run the 22-endpoint benchmark table for fusion_all",
+                f"MAGNITUDE route: mean standardised effect {mean_effect:+.2f} sd "
+                f">= {MATERIAL_EFFECT}",
+                f"positive on {improved} of {len(usable)} held-out endpoints",
+                "continue: fusion_all becomes a candidate for the 22-endpoint benchmark table",
+            ],
+            measurements,
+        )
+
+    if measurements["all_positive"] and mean_effect >= CONSISTENCY_MIN_MEAN:
+        return (
+            "FUSION PAYS",
+            [
+                f"CONSISTENCY route: positive on ALL {len(usable)} held-out endpoints with mean "
+                f"{mean_effect:+.2f} sd >= {CONSISTENCY_MIN_MEAN}",
+                f"all-in-one-direction on {len(usable)} endpoints is p = "
+                f"{0.5 ** len(usable):.3f} under the null; the count carries the inference here, "
+                "not the magnitude",
+                "continue: fusion_all becomes a candidate for the 22-endpoint benchmark table",
             ],
             measurements,
         )
 
     reasons = [
-        f"mean standardised effect {mean_effect:+.2f} sd < {MATERIAL_EFFECT}",
-        f"improved on {improved} of {len(usable)} held-out endpoints",
+        f"MAGNITUDE: mean standardised effect {mean_effect:+.2f} sd < {MATERIAL_EFFECT}",
+        f"CONSISTENCY: positive on {improved} of {len(usable)} held-out endpoints"
+        + ("" if measurements["all_positive"] else " -- not all, so the consistency route is out"),
     ]
+    if harmful:
+        reasons.append(
+            f"HARM: materially WORSE than the baseline (<= {HARMFUL_EFFECT} sd) on "
+            f"{', '.join(harmful)}. Fusion being actively harmful on an endpoint is a different "
+            "statement from being useless on it, and belongs in the write-up as such"
+        )
     if mean_effect > 0:
         reasons.append(
             "the direction is right and the magnitude is immaterial. This band was "
@@ -188,8 +244,14 @@ def verdict(
             "more configuration"
         )
     reasons.append(
-        "STOP: write fusion up as a negative result per CLAUDE.md 4, declare ml/ done, "
-        "move to the serving layer"
+        "STOP: fusion is retired and the architecture question is settled. Write it up as a "
+        "negative result per CLAUDE.md 4"
+    )
+    reasons.append(
+        "NEXT, and still owed: the 22-endpoint BENCHMARK TABLE for the winning configuration. "
+        "A stop here settles 'does fusion beat our own DNN'; it does NOT discharge the claim "
+        "against published TDC numbers, which is what the write-up rests on. ml/ is not done "
+        "until that table is generated."
     )
     return "FUSION DOES NOT PAY", reasons, measurements
 
@@ -252,8 +314,13 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("PRIMARY FIGURE -- standardised, tuning endpoint excluded")
     print(f"  endpoints   : {measurements['n']} of {len(measurements['held_out'])}")
-    print(f"  mean effect : {measurements['mean_effect']:+.2f} sd  (material >= {MATERIAL_EFFECT})")
-    print(f"  improved    : {measurements['improved']}/{measurements['n']}")
+    print(f"  MAGNITUDE   : mean {measurements['mean_effect']:+.2f} sd  "
+          f"(material >= {MATERIAL_EFFECT})")
+    print(f"  CONSISTENCY : positive on {measurements['positive']}/{measurements['n']}  "
+          f"(all positive + mean >= {CONSISTENCY_MIN_MEAN} is the second route)")
+    harmful = measurements.get("harmful") or []
+    print(f"  HARM        : materially worse on {len(harmful)}"
+          f"{' -- ' + ', '.join(harmful) if harmful else ''}")
     row = measurements["tuning_endpoint_row"]
     if row is not None:
         print(f"  for contrast, {TUNING_ENDPOINT} alone: {row['effect']:+.2f} sd (NOT averaged in)")
