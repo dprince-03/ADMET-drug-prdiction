@@ -47,6 +47,67 @@ The gain is the margin times the fraction of seeds that collapsed the wrong way,
 that already collapsed onto the better branch has nothing to gain. 0.0376 assumes the fix recovers
 the better branch's performance in full, which is optimistic, so the confirmation threshold is set
 at roughly half of it.
+
+-------------------------------------------------------------------------------------------
+SCOPE: WHAT THE gnn_lstm SWEEP CAN AND CANNOT ANSWER
+
+Declared 2026-12-27, before the 22-endpoint sweep was launched, because the earlier framing of it
+was wrong in a way that would have over-read the result.
+
+`gnn_lstm` fuses the GNN branch and the BiLSTM branch. Wave 1 established that BOTH of those lose
+to the plain fingerprint DNN on 22 endpoints out of 22 (see docs/23-MODEL-RESULTS.md). The DNN is
+not in this configuration at all.
+
+  ANSWERS      "do two individually weaker branches combine into something better than either of
+               them alone?" -- a genuine mechanism question about whether the gate's routing adds
+               anything over its own inputs.
+
+  DOES NOT     "does fusion beat the DNN?", and therefore does not settle whether fusion is worth
+  ANSWER       keeping in the project. Only `fusion_all`, which carries the descriptor/DNN branch,
+               can answer that. The project's conclusion about fusion rests on that configuration,
+               not on this one.
+
+So a REFUTES here means the gate buys nothing *on top of two weak branches*. It does not license
+"fusion does not work". A CONFIRMS here does not license "fusion beats the baseline" either: a
+fused pair of weak branches can beat both of them and still sit below the DNN.
+
+-------------------------------------------------------------------------------------------
+THE SECOND PRE-REGISTERED QUESTION: DOES THE WARMUP ITSELF PAY?
+
+Declared 2026-12-27, before the sweep, for the same reason as everything above it.
+
+The gate work came in two steps and they must not be conflated:
+
+  pregate   -> prewarmup   the REPARAMETERISATION (zero-init logits, 10x gate lr, no weight decay
+                           on the gate, entropy and logit penalties, branch dropout, global gate).
+                           Measured on caco2_wang: 0.4169 -> 0.3497 mae, a gain of 0.0672 with
+                           5 of 5 seeds improved -- outside the per-seed spread of ~0.035.
+
+  prewarmup -> warmup      the GATE WARMUP plus batch-mean entropy, added to stop seed 2's early
+                           collapse. Measured on caco2_wang: 0.3497 -> 0.3597 mae, a LOSS of
+                           0.0101 with 3 of 5 seeds improved -- inside the seed spread, one
+                           endpoint, and roughly a sixth of the reparameterisation's effect.
+
+**The second comparison must not be reported as though it were the first.** The reparameterisation
+bought 0.067; the warmup is the small, currently neutral-to-negative increment on top of it.
+
+What the warmup actually claims is NOT a better mean. It claims that no seed collapses early, which
+is a statement about the worst case. Judging it on the mean alone tests it against a claim it never
+made. So the criterion below judges both: whether the collapse it targets is gone, and separately
+what that cost or bought on score.
+
+The effect threshold is expressed in units of each endpoint's own pooled per-seed sd rather than in
+raw metric units. The six overlapping endpoints are scored on mae, roc-auc and spearman, and a mean
+of raw differences across those three scales is not a meaningful quantity. (The older
+CONFIRM_MIN_GAIN above does average raw differences across those scales. That is a known weakness,
+left standing because it was pre-registered and is pinned by a test; changing it after seeing a
+result is the exact move pre-registration exists to prevent. It is recorded here, not fixed here.)
+
+DATA LIMITATION, stated before the numbers: the `prewarmup` arm was only ever run on caco2_wang --
+5 rows, 1 endpoint. The 22-endpoint sweep runs the `warmup` arm. Until a `prewarmup` arm exists on
+at least MIN_ENDPOINTS_TO_JUDGE endpoints, this criterion returns INSUFFICIENT DATA by design, for
+the same reason the single-endpoint probe could not return CONFIRMS. Answering it requires an
+explicit re-run of the 6 overlapping endpoints with gate_warmup_epochs: 0.
 """
 
 from __future__ import annotations
@@ -95,6 +156,12 @@ MIN_FRACTION_IMPROVED = 4 / 6
 # not a thing one endpoint can establish. The probe's gate health is judged by
 # scripts/check_gate_health.py; the SCORE outcome is judged here, and needs the batch.
 MIN_ENDPOINTS_TO_JUDGE = 4
+# WARMUP vs PREWARMUP, in units of each endpoint's own pooled per-seed sd. 0.5 sd is the
+# conventional "medium" effect and is derived here, not guessed: with 5 seeds an arm, the paired
+# difference of two means carries about 0.63 sd of noise, and averaging over the 6 overlapping
+# endpoints brings that to about 0.26 sd, so 0.5 sd is roughly two standard errors of the
+# quantity being thresholded. Declared 2026-12-27 before the sweep.
+WARMUP_MATERIAL_EFFECT = 0.5
 
 
 def _signed(metric: str) -> int:
@@ -167,6 +234,98 @@ def gate_statistics(frame: pd.DataFrame) -> dict[str, Any]:
         "global_gates": {k: statistics.mean(v) for k, v in sorted(globals_seen.items())},
         "has_post_fix_keys": bool(saturations),
     }
+
+
+def standardised_gains(before: pd.DataFrame, after: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Per endpoint: the score change in units of that endpoint's own pooled per-seed sd.
+
+    Raw differences cannot be averaged across these six endpoints -- they are scored on mae,
+    roc-auc and spearman. Dividing by the endpoint's own seed noise makes them commensurable and
+    expresses the result as "how many seed-widths did this move", which is the question anyway.
+    """
+    out: dict[str, dict[str, float]] = {}
+    for name in sorted(set(before["dataset"]) & set(after["dataset"])):
+        lhs = before[before["dataset"] == name]["test_score"]
+        rhs = after[after["dataset"] == name]["test_score"]
+        metric = str(before[before["dataset"] == name]["metric"].iloc[0])
+        raw = _signed(metric) * (float(rhs.mean()) - float(lhs.mean()))
+        sd_l = float(lhs.std(ddof=1)) if len(lhs) > 1 else 0.0
+        sd_r = float(rhs.std(ddof=1)) if len(rhs) > 1 else 0.0
+        pooled = ((sd_l**2 + sd_r**2) / 2) ** 0.5
+        out[name] = {
+            "raw_gain": raw,
+            "pooled_sd": pooled,
+            "effect": (raw / pooled) if pooled > 0 else float("nan"),
+            "seeds_before": float(len(lhs)),
+            "seeds_after": float(len(rhs)),
+        }
+    return out
+
+
+def warmup_verdict(
+    prewarmup: pd.DataFrame, warmup: pd.DataFrame
+) -> tuple[str, list[str], dict[str, Any]]:
+    """PRE-REGISTERED 2026-12-27: did the gate warmup pay for itself?
+
+    Judged on two axes, because the warmup's claim is about the worst case and not about the mean:
+
+      collapse  the (seed, path) cells failing the routing thresholds must FALL. This is the thing
+                the warmup was added to do.
+      score     the standardised mean effect, which decides whether removing the collapse cost
+                anything.
+
+      PAYS         collapse down, effect >= +0.5 sd
+      FREE         collapse down, |effect| < 0.5 sd  -- keep it; it fixes the tail for nothing
+      COSTS        collapse down, effect <= -0.5 sd  -- a real trade-off, needs a decision
+      INEFFECTIVE  collapse NOT down: it did not do the thing it was for, whatever the score did
+    """
+    effects = standardised_gains(prewarmup, warmup)
+    before_stats = gate_statistics(prewarmup)
+    after_stats = gate_statistics(warmup)
+    finite = [e["effect"] for e in effects.values() if e["effect"] == e["effect"]]
+    mean_effect = statistics.mean(finite) if finite else float("nan")
+
+    measurements: dict[str, Any] = {
+        "effects": effects,
+        "mean_effect": mean_effect,
+        "failing_before": before_stats["failing_fraction"],
+        "failing_after": after_stats["failing_fraction"],
+        "failing_cells_after": after_stats["failing_cells"],
+    }
+
+    if not effects:
+        return ("NO DATA", ["no endpoint appears in both arms"], measurements)
+
+    if len(effects) < MIN_ENDPOINTS_TO_JUDGE:
+        return (
+            "INSUFFICIENT DATA",
+            [
+                f"the prewarmup arm covers {len(effects)} endpoint(s) "
+                f"({', '.join(effects)}); {MIN_ENDPOINTS_TO_JUDGE} are needed",
+                "the prewarmup arm was only ever run on caco2_wang. Answering this needs an "
+                "explicit re-run of the 6 overlapping endpoints at gate_warmup_epochs: 0",
+                f"the numbers so far: mean standardised effect {mean_effect:+.2f} sd",
+            ],
+            measurements,
+        )
+
+    collapse_fell = after_stats["failing_fraction"] < before_stats["failing_fraction"]
+    reasons = [
+        f"failing cells {before_stats['failing_fraction']:.0%} -> "
+        f"{after_stats['failing_fraction']:.0%}",
+        f"mean standardised effect {mean_effect:+.2f} sd "
+        f"(material at +/-{WARMUP_MATERIAL_EFFECT})",
+    ]
+    if not collapse_fell:
+        reasons.append("the warmup did not reduce the collapse it was added to prevent")
+        return "INEFFECTIVE", reasons, measurements
+    if mean_effect >= WARMUP_MATERIAL_EFFECT:
+        return "PAYS", reasons, measurements
+    if mean_effect <= -WARMUP_MATERIAL_EFFECT:
+        reasons.append("removing the collapse cost score: this is a trade-off, not a free fix")
+        return "COSTS", reasons, measurements
+    reasons.append("the collapse is gone and the score did not move materially either way")
+    return "FREE", reasons, measurements
 
 
 def verdict(pre: pd.DataFrame, post: pd.DataFrame) -> tuple[str, list[str], dict[str, Any]]:
@@ -277,6 +436,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--post", type=Path, default=Path("results/ablation_gnn_lstm_scratch.parquet")
     )
+    parser.add_argument(
+        "--prewarmup",
+        type=Path,
+        default=Path("results/ablation_gnn_lstm_prewarmup.parquet"),
+        help="the reparameterised-but-not-warmed-up arm, for the second pre-registered question",
+    )
     parser.add_argument("--out", type=Path, default=Path("results/gate_outcome.csv"))
     args = parser.parse_args(argv)
 
@@ -316,6 +481,33 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("This is the causal test. The pre-fix 5/5, p=0.031 result is correlational: it groups")
     print("seeds by which branch won, which conditions on an outcome.")
+    print()
+    print("SCOPE: gnn_lstm fuses two branches that BOTH lose to the DNN on 22/22. This answers")
+    print("whether two weak branches combine into something better than either -- NOT whether")
+    print("fusion beats the DNN, which only fusion_all can answer.")
+
+    if args.prewarmup.is_file():
+        warm_outcome, warm_reasons, warm_measure = warmup_verdict(
+            pd.read_parquet(args.prewarmup), post
+        )
+        print()
+        print("-" * 78)
+        print("SECOND PRE-REGISTERED QUESTION: does the gate WARMUP pay, on top of the")
+        print("reparameterisation? (pregate -> prewarmup bought 0.0672 mae on caco2_wang;")
+        print("prewarmup -> warmup is the separate, smaller increment.)")
+        print()
+        for name, e in sorted(warm_measure["effects"].items()):
+            print(
+                f"{name:28s} raw {e['raw_gain']:+8.4f}  pooled sd {e['pooled_sd']:.4f}  "
+                f"effect {e['effect']:+6.2f} sd"
+            )
+        print()
+        print(f"VERDICT: {warm_outcome}")
+        for reason in warm_reasons:
+            print(f"  - {reason}")
+    else:
+        print()
+        print(f"no prewarmup arm at {args.prewarmup}; the warmup question is undecided.")
 
     pd.DataFrame(
         [

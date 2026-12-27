@@ -273,3 +273,137 @@ def test_the_guard_refuses_a_pre_fix_record_rather_than_passing_it(tmp_path: Pat
 
 def test_the_guard_refuses_a_missing_file(tmp_path: Path) -> None:
     assert health.main(["--results", str(tmp_path / "nope.parquet")]) == 2
+
+
+# ── the second pre-registered question: does the WARMUP pay? ────────────────────
+# Declared 2026-12-27 before the 22-endpoint sweep. The warmup's claim is about the worst case
+# (no seed collapses early), not about the mean, so it is judged on both axes.
+def _arm(
+    scores: dict[str, list[float]],
+    *,
+    collapsed_seeds: tuple[int, ...] = (),
+    frac_shut: float = 0.0,
+) -> pd.DataFrame:
+    """An arm with REAL per-seed variance, so a pooled sd exists to standardise against.
+
+    `_frame` gives every seed the same score, which is fine for a criterion that averages raw
+    differences and useless for one that divides by seed noise -- the pooled sd would be zero.
+    """
+    metrics = {name: metric for name, metric, _ in ENDPOINTS}
+    rows = []
+    for name, seed_scores in scores.items():
+        for seed, score in enumerate(seed_scores):
+            this_spread = 0.01 if seed in collapsed_seeds else 0.55
+            gates: dict[str, float] = {"global_gate_gnn": 0.58, "global_gate_lstm": 0.44}
+            for path in ("gnn", "lstm"):
+                gates[f"gate_{path}"] = 0.5
+                gates[f"gate_{path}_saturation"] = 0.10
+                gates[f"gate_{path}_frac_shut"] = frac_shut
+                gates[f"gate_{path}_p10"] = max(0.0, 0.5 - this_spread / 2)
+                gates[f"gate_{path}_p90"] = min(1.0, 0.5 + this_spread / 2)
+            rows.append(
+                {
+                    "dataset": name,
+                    "seed": seed,
+                    "metric": metrics[name],
+                    "test_score": score,
+                    "model": "gnn_lstm",
+                    "gates": json.dumps(gates),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _four(base: float, *, shift: float = 0.0) -> dict[str, list[float]]:
+    """Four roc-auc endpoints, five seeds each, sd ~0.02, shifted by `shift`."""
+    offsets = [-0.03, -0.01, 0.0, 0.01, 0.03]
+    return {
+        name: [base + shift + o for o in offsets]
+        for name, metric, _ in ENDPOINTS
+        if metric == "roc-auc"
+    } | {"clearance_hepatocyte_az": [base + shift + o for o in offsets]}
+
+
+def test_the_warmup_thresholds_are_pre_registered() -> None:
+    """Pinned for the same reason as the others: loosening one must be a visible diff."""
+    assert outcome.WARMUP_MATERIAL_EFFECT == 0.5
+
+
+def test_a_single_endpoint_cannot_judge_the_warmup() -> None:
+    """The prewarmup arm exists on caco2_wang alone. One endpoint read CONFIRMS once already."""
+    one = {"caco2_wang": [0.34, 0.35, 0.36, 0.37, 0.38]}
+    got, reasons, _ = outcome.warmup_verdict(_arm(one), _arm(one))
+    assert got == "INSUFFICIENT DATA"
+    assert any("prewarmup arm" in r for r in reasons)
+
+
+def test_the_warmup_is_free_when_the_collapse_goes_and_the_score_holds() -> None:
+    """The honest expected outcome: it fixes the tail and does not move the mean."""
+    got, _, _ = outcome.warmup_verdict(
+        _arm(_four(0.80), collapsed_seeds=(2,)), _arm(_four(0.80))
+    )
+    assert got == "FREE"
+
+
+def test_the_warmup_pays_when_the_score_rises_beyond_half_a_seed_width() -> None:
+    got, _, measure = outcome.warmup_verdict(
+        _arm(_four(0.80), collapsed_seeds=(2,)), _arm(_four(0.80, shift=0.02))
+    )
+    assert got == "PAYS"
+    assert measure["mean_effect"] > outcome.WARMUP_MATERIAL_EFFECT
+
+
+def test_the_warmup_costs_when_the_score_falls_beyond_half_a_seed_width() -> None:
+    """Must be reachable. A criterion that cannot return COSTS is not judging the trade-off."""
+    got, reasons, _ = outcome.warmup_verdict(
+        _arm(_four(0.80), collapsed_seeds=(2,)), _arm(_four(0.80, shift=-0.02))
+    )
+    assert got == "COSTS"
+    assert any("trade-off" in r for r in reasons)
+
+
+def test_a_warmup_that_does_not_reduce_the_collapse_is_ineffective() -> None:
+    """Whatever the score did. The warmup was added to stop early collapse; if the cells still
+    fail, a score change is not attributable to it."""
+    got, reasons, _ = outcome.warmup_verdict(
+        _arm(_four(0.80)), _arm(_four(0.80, shift=0.05), collapsed_seeds=(0, 1, 2))
+    )
+    assert got == "INEFFECTIVE"
+    assert any("did not reduce the collapse" in r for r in reasons)
+
+
+def test_the_effect_is_standardised_so_endpoint_scales_do_not_dominate() -> None:
+    """The reason the new criterion divides by each endpoint's own seed noise.
+
+    Two endpoints move by the SAME number of seed-widths, but one is scored on a ten-times
+    wider scale. Averaging raw differences would let that one carry the whole result; the
+    standardised mean must land on the shared per-endpoint effect instead.
+    """
+    before = _arm(
+        {
+            "ames": [0.80, 0.81, 0.82, 0.83, 0.84],
+            "clearance_hepatocyte_az": [3.0, 3.1, 3.2, 3.3, 3.4],
+        }
+    )
+    after = _arm(
+        {
+            "ames": [0.81, 0.82, 0.83, 0.84, 0.85],
+            "clearance_hepatocyte_az": [3.1, 3.2, 3.3, 3.4, 3.5],
+        }
+    )
+    effects = outcome.standardised_gains(before, after)
+    assert effects["clearance_hepatocyte_az"]["raw_gain"] == pytest.approx(0.10, abs=1e-9)
+    assert effects["ames"]["raw_gain"] == pytest.approx(0.01, abs=1e-9)
+    # Ten times the raw gain, ten times the seed noise: the same standardised effect.
+    assert effects["ames"]["effect"] == pytest.approx(
+        effects["clearance_hepatocyte_az"]["effect"], rel=1e-6
+    )
+
+
+def test_the_script_states_what_the_gnn_lstm_sweep_cannot_answer() -> None:
+    """Pre-registered scope. gnn_lstm fuses two branches that both lose to the DNN on 22/22, so
+    it cannot settle whether fusion beats the baseline -- only fusion_all can. A sweep whose
+    boundary is not written down gets read as settling more than it can."""
+    doc = outcome.__doc__ or ""
+    assert "fusion_all" in doc
+    assert "DOES NOT" in doc
