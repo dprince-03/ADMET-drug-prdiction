@@ -15,6 +15,19 @@ Exit codes, because this script DECIDES and a decision needs distinct answers (C
     2   bad invocation
 
 -------------------------------------------------------------------------------------------
+THIS IS THE LAST ROUND. Declared 2026-12-27 and committed BEFORE the re-run that produces the
+data, so it cannot be adjusted against what comes back.
+
+Whatever this script returns on the clean 8 endpoints IS the verdict, and it goes into
+docs/23-MODEL-RESULTS.md as it stands. No fifth cycle. No new axis. No further criterion. There
+are exactly TWO routes to FUSION PAYS and exactly FOUR outcomes; adding a third route fails
+test_the_routes_are_exactly_the_two_pre_registered.
+
+The re-run is justified by the data being unsound, not by fusion deserving another chance: one run
+in five is an equal-weight fusion whose gate never trained, averaged into every effect size, which
+is as bad a basis for condemning fusion as for crediting it.
+
+-------------------------------------------------------------------------------------------
 THE QUESTION, AND WHY THIS CONFIGURATION ANSWERS IT
 
 `fusion_all` is the only configuration carrying the descriptor/DNN branch, so it is the only one

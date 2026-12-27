@@ -415,3 +415,35 @@ def test_a_healthy_gate_still_decides(tree: Path) -> None:
     code, text = _run(tree)
     assert code == 0, text
     assert "FUSION PAYS" in text
+
+
+def test_the_routes_are_exactly_the_two_pre_registered() -> None:
+    """THE LAST ROUND, pinned. Declared and committed 2026-12-27 before the re-run that produces
+    the data: no fifth cycle, no new axis, no further criterion.
+
+    A policy is not ordinarily testable, but this part of it is: there are exactly two routes to
+    FUSION PAYS -- magnitude and consistency -- and exactly four outcomes. Adding a third route, or
+    a fifth outcome, fails here. That is the mechanical half of "no new axis", and it fails loudly
+    rather than drifting.
+    """
+    source = _SCRIPT.read_text(encoding="utf-8")
+    pays_returns = source.count('"FUSION PAYS",')
+    assert pays_returns == 2, (
+        f"{pays_returns} routes to FUSION PAYS; exactly 2 were pre-registered "
+        "(magnitude, consistency)"
+    )
+    assert "MAGNITUDE route" in source
+    assert "CONSISTENCY route" in source
+
+    fv = _load_fv()
+    outcomes = {"FUSION PAYS", "FUSION DOES NOT PAY", "INSUFFICIENT DATA", "GATE UNHEALTHY"}
+    exits = {
+        fv.EXIT_PAYS,
+        fv.EXIT_DOES_NOT_PAY,
+        fv.EXIT_INSUFFICIENT,
+        fv.EXIT_GATE_UNHEALTHY,
+    }
+    assert len(exits) == 4, "the four outcomes must have four distinct exit codes"
+    for name in outcomes:
+        assert f'"{name}"' in source, name
+    assert "THIS IS THE LAST ROUND" in source, "the declaration must stay in the script"

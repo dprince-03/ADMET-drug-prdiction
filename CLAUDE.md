@@ -228,6 +228,34 @@ to recur, because it feels like verification while being the opposite: the three
 trusting an exit code they never read, and this was a reader trusting output it never checked the
 code for.
 
+## 7c. A rule is most likely to be broken in the act of enforcing it
+
+Three instances now, all on 2026-12-27, each within minutes of the rule being written:
+
+| the rule | how it was broken, while enforcing it |
+|---|---|
+| §7b — verify the artefact, not the exit status | the doc gate was checked with `\| tail -3`, so its **exit 1 was never read**. Output looked clean; the gate had failed. |
+| §7 — a checker needs a test that would fail if its body were deleted | `gate_health()`, written *to enforce* the gate-health caveat, read a `spread` key the cell does not have, took the `0.0` default, and returned **FAIL on all 20 cells for every endpoint** — including the one the guard passes. Stuck on FAIL looks conservative and silently withholds everything. |
+| §7a — every path an argument, or the logic is untestable | the test *for the new §7a fix* needed the `rc=0` branch; `LOGS` was still a literal, so the fixture log landed in the **real** `artifacts/runs/logs`, and the helper had a fallback that read it back from production and called it a pass. |
+
+**Why this keeps happening is structural, not careless.** Writing a rule down produces a feeling of
+having dealt with the problem, and the very next action — building the thing that enforces it — is
+taken in that feeling. Enforcement code is also the code least likely to be tested against a
+*wrong* answer, because a checker that says FAIL and a checker that is stuck on FAIL look identical
+from outside, and so do a gate that passed and a gate whose failure was never read.
+
+So, concretely:
+
+- **A new checker is tested against a case it must PASS**, not only one it must fail. The
+  stuck-on-FAIL bug survives any number of must-fail tests. Where a second implementation of the
+  same criteria already exists, **cross-check the numbers against it** rather than against a
+  hand-written expectation — that is what caught `gate_health()`.
+- **A test for a gating script must fail when pointed at an empty fixture tree.** If it still
+  passes, it is reading production. Never give such a test a fallback path; a missing artefact is
+  the result, not a reason to look elsewhere.
+- **Re-read the rule you have just written before shipping the thing that enforces it.** All three
+  of these were caught by that question and none by review.
+
 **And a trigger waits for a terminal state, never for success.** "All 22 present" is not the
 condition; "all 22 present, or the upstream job has stopped" is. Anything downstream of a
 success-only condition silently never runs on the day the upstream job fails — which is the day it
@@ -298,6 +326,8 @@ The backend never loads a model and never installs Python. It calls `ml/serve` o
    subprocess test covering the upstream-failed branch — see §7a.
 3b. If it reports completion: the artefact is verified to exist and be non-trivial before the
    sentinel is written, and "all of N failed" is distinguished from "N finished" — see §7b.
+3c. If it enforces a rule: a test for the case it must **pass**, cross-checked against any second
+   implementation, and its test fails when pointed at an empty tree — see §7c.
 4. `ruff check` and `mypy` clean
 5. Config entry added if it introduces a tunable
 6. Docs updated if it changes an interface or a documented decision, with each behavioural claim

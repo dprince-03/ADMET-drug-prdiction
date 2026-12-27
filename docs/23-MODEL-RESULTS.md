@@ -1154,6 +1154,93 @@ for equal-weight and −0.25 sd for gated, which reads as the gate costing accur
 > and that claim is withdrawn. Source: `scripts/branch_dominance.py`, which now prints the
 > confound in place of the conclusion.
 
+### THIS IS THE LAST ROUND -- declared 2026-12-27, before the re-run started
+
+Committed before a single re-run was launched, so it cannot be adjusted against what comes back.
+
+**Whatever `scripts/fusion_verdict.py` returns on the clean 8 endpoints is the verdict, and it goes
+into this document as it stands.** No fifth cycle. No new axis. No further criterion. If it returns
+`FUSION DOES NOT PAY`, fusion is written up as a negative result per CLAUDE.md §4 and the
+architecture question closes; if it returns `FUSION PAYS`, the work proceeds to the 22-endpoint
+benchmark table. Either way the gate work stops here.
+
+The decision rule is the one already fixed above and is not restated, because restating a rule is
+how a rule gets edited. The routes are exactly two — magnitude (mean ≥ +0.5 sd) and consistency
+(all held-out positive, mean ≥ +0.25 sd) — and that there are exactly two, with exactly the four
+declared outcomes, is pinned by `test_the_routes_are_exactly_the_two_pre_registered`, which fails
+if a third is added.
+
+**Why the re-run is justified at all**, given three rounds have already produced a gate whose only
+measurable benefit is on its own development endpoint: not because fusion deserves another chance,
+but because **one run in five is an equal-weight fusion averaged into every effect size**. A
+negative write-up produced from that data would rest on 20% runs where the gate never trained,
+which is unsound in either direction — it would be a bad basis for condemning fusion just as much as
+for crediting it. Thirty minutes buys a clean measurement. It does not buy fusion another argument.
+
+### Hypotheses tested and refuted
+
+Recorded on the same terms whoever proposed them. Both of these came from the project owner, and
+the first was the reason the pinned-open branch was *not* to be investigated as a defect — so
+having been wrong about it changed what work happened, which is exactly why it belongs in the
+record rather than in a conversation.
+
+**1. "The branch is simply dominant."** That the DNN beats every other branch on 22 endpoints out
+of 22, so the optimal gate weights `descriptors` near 1.0 and the rest near 0, and `spread 0.000`
+on that branch is the gate learning this over the top of an entropy penalty pushing the other way —
+to be stated as a result, not investigated as a defect.
+
+> **Refuted.** The hypothesis predicts that where the gate is pinned open on `descriptors`,
+> `fusion_all` lands close to the standalone DNN — a DNN-weighted fusion is a DNN. The relationship
+> is **inverted**: Pearson **r = −0.529** over 8 endpoints, the more pinned-open the *worse* fusion
+> does. `ames` at 0.900 openness is −0.24 sd, `dili` at 0.792 is −1.81 sd, and the single best
+> result, `clearance_microsome_az` at **+1.79 sd**, has the **least** open descriptors branch of the
+> eight. r at n = 8 establishes nothing in the reverse direction; it denies the hypothesis its own
+> prediction, which is enough.
+>
+> Source: `scripts/branch_dominance.py` over `results/ablation_fusion_all_scratch.parquet`.
+
+**2. "The loss is in the branch training, not the gate."** That the fusion model's DNN branch is
+trained worse than the standalone — shared optimiser, shared learning rate, masked multi-task loss,
+or gradient interference from the other branches.
+
+> **Refuted as stated, for the optimiser and learning-rate parts.** `configs/model/dnn.yaml` and
+> `configs/model/fusion_all.yaml` carry the same `learning_rate: 1.0e-3` and
+> `weight_decay: 1.0e-5`, and the only separate parameter group is the gate's own at
+> `gate_lr_scale: 10.0`. The DNN branch inside fusion trains at the same base rate as the
+> standalone, so there is no learning-rate mismatch to find.
+>
+> **Gradient interference in the shared trunk is NOT refuted** — it is untested, and nothing here
+> speaks to it either way. It is recorded as open rather than disposed of.
+>
+> Source: the two config files; parameter groups in `src/admet/models/lit_module.py`.
+
+**What this says about method, not about either hypothesis.** Both were good explanations. The
+first explained the pinning better than anything else available, which is precisely the condition
+CLAUDE.md §1 warns about: *a hypothesis that explains an artefact is the most dangerous kind*. The
+project has now been caught by that twice — once on `bioavailability_ma`, where a real pipeline
+weakness explained a discrepancy that did not exist, and once here.
+
+### Declared limitation: 5 seeds is underpowered for this comparison
+
+> **Removing 3 of 5 seeds moved `ames` by 1.08 sd** — from −0.22 to +0.86 against the DNN. A
+> comparison in which three runs can move an endpoint by a full seed-width in standardised units is
+> not measuring a per-endpoint effect to the precision the effect sizes imply.
+>
+> Source: `scripts/fusion_verdict.py` before and after run-level exclusion of HELD runs, `ames`.
+
+This was not visible in wave 1 and that is not luck. **The DNN headline survived on consistency,
+not precision**: the claim was *22 endpoints out of 22*, a count, where per-endpoint noise cancels
+and only the direction has to hold. The fusion comparison asks a different question — the *size* of
+an effect on each endpoint, then averaged — and 5 seeds is thin for it.
+
+Five seeds is kept regardless, because the TDC protocol specifies it and comparability with
+published numbers is the whole point of the benchmark (CLAUDE.md §2). The right reading is that
+**this limitation bounds what the fusion verdict can claim**, not that the protocol should change:
+a verdict here is "no effect large enough to matter was detected on these endpoints at 5 seeds",
+never "no effect exists". Raising seeds to 15 for *internal* architecture decisions, while keeping
+5 for anything compared against published figures, remains the standing recommendation and is still
+not done.
+
 ### Is a fourth fix-and-relaunch cycle justified? What would be different
 
 Asked before doing it, because three rounds of gate work have produced a gate whose only
