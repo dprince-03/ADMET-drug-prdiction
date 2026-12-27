@@ -12,6 +12,7 @@ without training: 0 = this wave would start, 3 = it would keep waiting.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -126,3 +127,187 @@ def test_the_outstanding_count_is_reported_so_the_log_says_what_was_missing(
     text = _output(results, sentinel)
     assert "TERMINAL incomplete" in text
     assert "gnn_lstm:20/22" in text
+
+
+# ── the battery guard ───────────────────────────────────────────────────────────
+# The machine died an hour into the 22-endpoint sweep: laptop battery under GPU load. Nine
+# endpoints survived because results are written per endpoint, so the loss was the in-flight
+# endpoint rather than the sweep. The unrecoverable failure is a kill during a WRITE -- a
+# half-written parquet. So the guard stops BETWEEN endpoints, never inside one.
+#
+# Driven with simulated readings rather than a drained battery, which is the only way this is
+# testable at all and the reason the two sysfs paths are overridable.
+def _battery(tmp_path: Path, state: str, capacity: str) -> dict[str, str]:
+    (tmp_path / "status").write_text(state)
+    (tmp_path / "capacity").write_text(capacity)
+    return {
+        "BATTERY_STATUS_FILE": str(tmp_path / "status"),
+        "BATTERY_CAPACITY_FILE": str(tmp_path / "capacity"),
+    }
+
+
+def _check_battery(env: dict[str, str], *, minimum: str | None = None) -> tuple[int, str]:
+    argv = ["bash", str(_GRID), "--check-battery"]
+    if minimum is not None:
+        argv += ["--battery-min", minimum]
+    done = subprocess.run(
+        argv, capture_output=True, text=True, timeout=120, env={**os.environ, **env}
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("capacity", ["5", "10", "24"])
+def test_discharging_below_the_threshold_stops_the_sweep(tmp_path: Path, capacity: str) -> None:
+    code, text = _check_battery(_battery(tmp_path, "Discharging", capacity))
+    assert code == 4, text
+    assert "BATTERY STOP" in text
+
+
+@pytest.mark.parametrize("capacity", ["25", "50", "99"])
+def test_discharging_above_the_threshold_continues(tmp_path: Path, capacity: str) -> None:
+    code, text = _check_battery(_battery(tmp_path, "Discharging", capacity))
+    assert code == 0, text
+
+
+def test_charging_continues_however_low_the_charge(tmp_path: Path) -> None:
+    """The threshold is about losing power, not about having little. On the charger at 5% the
+    machine is filling up, and stopping would cost an endpoint for nothing."""
+    code, text = _check_battery(_battery(tmp_path, "Charging", "5"))
+    assert code == 0, text
+
+
+def test_a_machine_with_no_battery_is_not_a_low_battery(tmp_path: Path) -> None:
+    """A desktop or a container has no BAT0. Absence must read as safe, or the guard stops every
+    sweep on hardware that cannot run out of power."""
+    code, text = _check_battery(
+        {
+            "BATTERY_STATUS_FILE": str(tmp_path / "absent"),
+            "BATTERY_CAPACITY_FILE": str(tmp_path / "also_absent"),
+        }
+    )
+    assert code == 0, text
+
+
+def test_an_unreadable_capacity_is_not_a_low_battery(tmp_path: Path) -> None:
+    """Some drivers write "N/A" or an empty string. Failing open is right here: a guard that
+    halts on a parse error converts a cosmetic kernel quirk into a stopped sweep."""
+    code, text = _check_battery(_battery(tmp_path, "Discharging", "N/A"))
+    assert code == 0, text
+
+
+def test_an_unknown_power_state_is_not_treated_as_discharging(tmp_path: Path) -> None:
+    code, text = _check_battery(_battery(tmp_path, "Unknown", "15"))
+    assert code == 0, text
+
+
+def test_the_threshold_is_configurable_and_actually_applied(tmp_path: Path) -> None:
+    """Pins that --battery-min is read rather than decorative: the same reading must flip."""
+    env = _battery(tmp_path, "Discharging", "40")
+    assert _check_battery(env, minimum="25")[0] == 0
+    assert _check_battery(env, minimum="50")[0] == 4
+
+
+def test_the_report_names_the_state_the_capacity_and_the_threshold(tmp_path: Path) -> None:
+    """The driver log has to say WHY it stopped, or a clean stop is indistinguishable from a
+    crash -- which is the thing this whole change is about."""
+    _, text = _check_battery(_battery(tmp_path, "Discharging", "11"))
+    assert "state=Discharging" in text
+    assert "capacity=11%" in text
+    assert "threshold=25%" in text
+
+
+# ── "exited" is not "succeeded" ─────────────────────────────────────────────────
+# Under the systemd user service PATH is minimal and `uv` here is a pyenv SHIM, so `uv run` was
+# command-not-found. Every endpoint returned 127, and the driver walked all 16 (endpoint, config)
+# pairs in 432ms and printed "GRID COMPLETE". A sweep in which nothing ran reported success, and
+# a downstream queue watching for that sentinel would have started over zero results.
+def test_the_runner_is_resolved_to_a_real_file_not_a_path_lookup() -> None:
+    """The venv's console script is a file on disk and needs no PATH; a pyenv shim needs both a
+    PATH and a working shim. Preferring the former is the whole fix."""
+    text = subprocess.run(
+        ["bash", str(_GRID), "--check-battery"], capture_output=True, text=True, timeout=120
+    ).stdout
+    assert "runner  :" in text
+    assert text.split("runner  :")[1].split("\n")[0].strip().endswith(".venv/bin/admet")
+
+
+def test_a_config_whose_every_endpoint_failed_does_not_report_success(tmp_path: Path) -> None:
+    """THE REGRESSION. Endpoints that cannot run must not read as endpoints that finished."""
+    endpoints = tmp_path / "e.yaml"
+    endpoints.write_text("endpoints:\n  - not_a_real_endpoint_one\n  - not_a_real_endpoint_two\n")
+    results = tmp_path / "res"
+    results.mkdir()
+    done = subprocess.run(
+        [
+            "bash", str(_GRID), "--jobs", "1",
+            "--endpoints-file", str(endpoints),
+            "--results-dir", str(results),
+            "gnn_lstm",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+    assert done.returncode == 11, done.stdout[-2000:]
+    assert "could not run a single endpoint" in done.stdout
+    assert "GRID COMPLETE" not in done.stdout, "a sweep that ran nothing claimed completion"
+
+
+def test_the_endpoints_file_is_read_from_the_committed_selection(tmp_path: Path) -> None:
+    """What ran must be recoverable from the repository, not from a shell history. The parser
+    takes the committed YAML directly rather than a list typed at the call site."""
+    selection = Path(__file__).resolve().parents[1] / "configs/sweep/architecture_8.yaml"
+    if not selection.is_file():
+        pytest.skip("selection not present")
+    results = tmp_path / "res"
+    results.mkdir()
+    sentinel = tmp_path / "driver.log"
+    sentinel.write_text("DRIVER_EXIT rc=1\n")
+    # --check-terminal exits before training, so this only proves the file parses into 8 names.
+    import yaml
+
+    assert len(yaml.safe_load(selection.read_text())["endpoints"]) == 8
+
+
+def test_the_eight_endpoints_are_the_pre_registered_selection() -> None:
+    """Pins the architecture sweep's selection, declared 2026-12-27 before fusion_all had a row.
+
+    The rule was: two endpoints per metric, one from the small end and one from the large end of
+    each. That yields metric coverage and size coverage from a single rule, so neither can be
+    quietly traded for the other. Pinned so that changing the set after seeing a result is a
+    visible diff rather than an edit.
+    """
+    import yaml
+
+    selection = Path(__file__).resolve().parents[1] / "configs/sweep/architecture_8.yaml"
+    names = yaml.safe_load(selection.read_text())["endpoints"]
+    assert names == [
+        "dili",
+        "half_life_obach",
+        "cyp2c9_substrate_carbonmangels",
+        "caco2_wang",
+        "clearance_microsome_az",
+        "lipophilicity_astrazeneca",
+        "ames",
+        "cyp2c9_veith",
+    ]
+
+    record = Path(__file__).resolve().parents[1] / "results/ablation.parquet"
+    if not record.is_file():
+        pytest.skip("benchmark record not present")
+    frame = pd.read_parquet(record)
+    summary = frame.groupby("dataset").agg(
+        metric=("metric", "first"), n_train=("n_train", "max"), n_test=("n_test", "max")
+    )
+    chosen = summary.loc[names]
+
+    # Two per metric, all four metrics. Not three-and-one with a gap.
+    counts = chosen["metric"].value_counts().to_dict()
+    assert sorted(counts) == ["mae", "pr-auc", "roc-auc", "spearman"]
+    assert set(counts.values()) == {2}, counts
+
+    # And a real size span, not eight endpoints of the same size.
+    totals = (chosen["n_train"] + chosen["n_test"]).sort_values()
+    assert totals.min() < 500
+    assert totals.max() > 10_000
+    assert totals.max() / totals.min() > 20

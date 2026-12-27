@@ -38,6 +38,14 @@ WAIT_FOR=""
 WAIT_SENTINEL=""
 RESULTS_DIR="results"
 CHECK_TERMINAL=0
+ENDPOINTS_FILE=""
+# Below this, on battery, the sweep stops BETWEEN endpoints. 25% leaves room to finish an endpoint
+# under GPU load, which is when the draw is highest and the remaining-time estimate least reliable.
+BATTERY_MIN="${BATTERY_MIN:-25}"
+CHECK_BATTERY=0
+# Overridable so the guard can be tested with a simulated reading instead of a drained battery.
+BATTERY_STATUS_FILE="${BATTERY_STATUS_FILE:-/sys/class/power_supply/BAT0/status}"
+BATTERY_CAPACITY_FILE="${BATTERY_CAPACITY_FILE:-/sys/class/power_supply/BAT0/capacity}"
 PROBE_ENDPOINT=""
 CONFIGS=()
 
@@ -50,6 +58,9 @@ while [ $# -gt 0 ]; do
     --wait-sentinel) WAIT_SENTINEL="$2"; shift 2 ;;
     --results-dir) RESULTS_DIR="$2"; shift 2 ;;
     --check-terminal) CHECK_TERMINAL=1; shift ;;
+    --endpoints-file) ENDPOINTS_FILE="$2"; shift 2 ;;
+    --battery-min) BATTERY_MIN="$2"; shift 2 ;;
+    --check-battery) CHECK_BATTERY=1; shift ;;
     --probe-endpoint) PROBE_ENDPOINT="$2"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -70,18 +81,85 @@ LOGS="artifacts/runs/logs"
 mkdir -p "$LOGS"
 export PYTHONUNBUFFERED=1
 
+# --- preflight: resolve the runner BEFORE anything claims to have run ----------------------
+# Under a systemd user service PATH is minimal, and `uv` here is a pyenv SHIM -- so `uv run` was
+# `command not found`, every endpoint returned 127, and the driver marched through all 16
+# (endpoint, config) pairs in 432ms and printed "GRID COMPLETE". A sweep in which nothing ran
+# reported success. Prefer the venv's own console script, which is a real file on disk and needs
+# no PATH at all; fall back to uv; abort loudly if neither can actually execute.
+VENV_BIN="$(pwd)/.venv/bin"
+if [ -x "${VENV_BIN}/admet" ] && [ -x "${VENV_BIN}/python" ]; then
+  ADMET_RUN="${VENV_BIN}/admet"
+  PY_RUN="${VENV_BIN}/python"
+elif command -v uv >/dev/null 2>&1; then
+  ADMET_RUN="uv run --no-sync admet"
+  PY_RUN="uv run --no-sync python"
+else
+  echo "FATAL $(date -Is): no runner. Neither ${VENV_BIN}/admet nor uv is executable." >&2
+  echo "Under systemd the PATH is minimal and pyenv shims are not on it; this is why the" >&2
+  echo "venv's own console script is preferred. Nothing was run." >&2
+  exit 2
+fi
+if ! $ADMET_RUN --help >/dev/null 2>&1; then
+  echo "FATAL $(date -Is): '$ADMET_RUN --help' failed; the runner exists but cannot run." >&2
+  exit 2
+fi
+echo "runner  : $ADMET_RUN"
+
 # --- queue behind another wave -------------------------------------------------------------
 # Waits on the RECORD, not on a log line or a process name. The orchestrator's own output goes to
 # the screen buffer rather than to a file, so there is no "GRID COMPLETE" to grep for; and
 # `pgrep admet` would also match this script's own children once it starts, or an ad-hoc run
 # begun meanwhile. "every named config has all 22 endpoints in its parquet" is the thing that
 # actually has to be true before the next wave should start.
+# --- the battery guard ------------------------------------------------------------------
+# The machine died an hour into the 22-endpoint sweep: laptop battery under GPU load. Nine
+# endpoints survived because results are written per endpoint, so the cost was the in-flight
+# endpoint rather than the sweep. That is the recoverable failure. The UNRECOVERABLE one is a kill
+# during a write -- a half-written parquet, which this project has been bitten by before.
+#
+# So: between endpoints, and only between them, check whether the machine is discharging and low.
+# If it is, finish nothing further, write state, and exit CLEANLY. A clean stop between endpoints
+# costs nothing; a power cut mid-write costs the record.
+#
+# Returns 0 = safe to start another endpoint, 1 = stop. A machine with no battery (a desktop, or a
+# container) reads as safe: absence of a battery is not a low battery.
+battery_ok() {
+  [ -r "$BATTERY_STATUS_FILE" ] && [ -r "$BATTERY_CAPACITY_FILE" ] || return 0
+  local state capacity
+  state=$(tr -d '[:space:]' < "$BATTERY_STATUS_FILE" 2>/dev/null) || return 0
+  capacity=$(tr -d '[:space:]' < "$BATTERY_CAPACITY_FILE" 2>/dev/null) || return 0
+  case "$capacity" in ''|*[!0-9]*) return 0 ;; esac   # unreadable capacity is not a low battery
+  if [ "$state" = "Discharging" ] && [ "$capacity" -lt "$BATTERY_MIN" ]; then
+    return 1
+  fi
+  return 0
+}
+
+battery_report() {
+  local state="unknown" capacity="unknown"
+  [ -r "$BATTERY_STATUS_FILE" ] && state=$(tr -d '[:space:]' < "$BATTERY_STATUS_FILE")
+  [ -r "$BATTERY_CAPACITY_FILE" ] && capacity=$(tr -d '[:space:]' < "$BATTERY_CAPACITY_FILE")
+  echo "battery: state=${state} capacity=${capacity}% threshold=${BATTERY_MIN}%"
+}
+
+# --check-battery evaluates the guard once and exits. 0 = would continue, 4 = would stop.
+if [ "$CHECK_BATTERY" -eq 1 ]; then
+  battery_report
+  if battery_ok; then
+    echo "BATTERY OK: a further endpoint would start"
+    exit 0
+  fi
+  echo "BATTERY STOP: discharging below ${BATTERY_MIN}%, the sweep would stop between endpoints"
+  exit 4
+fi
+
 # --check-terminal evaluates the wait condition once and exits, training nothing. It exists so
 # the terminal-state branch can be DRIVEN by a test rather than reasoned about: this script had no
 # injectable paths at all, which is how a success-only trigger shipped unnoticed.
 #   exit 0 = terminal (this wave would start)   exit 3 = not terminal (it would keep waiting)
 if [ "$CHECK_TERMINAL" -eq 1 ]; then
-  missing=$(uv run --no-sync python - "$WAIT_FOR" "$RESULTS_DIR" <<'PY'
+  missing=$($PY_RUN - "$WAIT_FOR" "$RESULTS_DIR" <<'PY'
 import sys
 from pathlib import Path
 
@@ -116,7 +194,7 @@ if [ -n "$WAIT_FOR" ]; then
   echo "=== waiting for [$WAIT_FOR] to reach 22 endpoints each, from $(date -Is) ==="
   wait_deadline=$(( $(date +%s) + 48*3600 ))
   while true; do
-    remaining=$(uv run --no-sync python - "$WAIT_FOR" "$RESULTS_DIR" <<'PY'
+    remaining=$($PY_RUN - "$WAIT_FOR" "$RESULTS_DIR" <<'PY'
 import sys
 from pathlib import Path
 
@@ -147,7 +225,7 @@ PY
       echo "=== starting this wave anyway over whatever landed ==="
       # The missing list goes to stdout, which is this driver's log file on disk -- not to the
       # screen buffer, which dies with the session and can be read by nothing.
-      uv run --no-sync python - "$WAIT_FOR" <<'PY' || true
+      $PY_RUN - "$WAIT_FOR" <<'PY' || true
 import sys
 from pathlib import Path
 
@@ -191,7 +269,7 @@ run_probe() {
   local endpoint="$2"
   echo "=== probe: ${config} on ${endpoint}, all seeds, $(date -Is) ==="
   OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 nice -n 10 \
-    uv run --no-sync admet train model \
+    $ADMET_RUN train model \
       --model "$config" --dataset "$endpoint" --seeds "$SEEDS" --resume \
       --results "results/ablation_${config}_scratch.parquet" \
       >> "${LOGS}/grid_${config}.log" 2>&1
@@ -205,7 +283,7 @@ run_probe() {
   # which dies with the session and cannot be read by anything else -- so the one verdict that
   # decides whether 88 runs proceed would exist nowhere durable. Written before the exit status
   # is consumed, so an abort leaves its reason on disk too.
-  uv run --no-sync python scripts/check_gate_health.py \
+  $PY_RUN scripts/check_gate_health.py \
     --results "results/ablation_${config}_scratch.parquet" --endpoint "$endpoint" \
     > "${LOGS}/probe_health.log" 2>&1
   local health=$?
@@ -222,15 +300,71 @@ echo "jobs    : ${JOBS}"
 echo "logs    : $(pwd)/${LOGS}"
 echo
 
+# Progress goes to a file per configuration, one line per endpoint, appended as it happens. A
+# reboot then leaves a readable account of where the sweep got to, rather than requiring the
+# parquet to be opened to find out.
+record_progress() {
+  printf '%s\t%s\t%s\t%s\n' "$(date -Is)" "$1" "$2" "$3" >> "${LOGS}/progress_${1}.tsv"
+}
+
 run_config() {
   local m="$1"
   local log="${LOGS}/grid_${m}.log"
-  OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 nice -n 10 \
-    uv run --no-sync admet train model \
-      --model "$m" --dataset all --seeds "$SEEDS" --resume \
-      --results "results/ablation_${m}_scratch.parquet" \
-      >> "$log" 2>&1
-  echo "[$(date -Is)] CONFIG $m DONE rc=$? -> $log"
+  local endpoints=()
+  if [ -n "$ENDPOINTS_FILE" ]; then
+    # The pre-registered selection, read from the committed file rather than typed at the call
+    # site, so what ran is recoverable from the repository.
+    while IFS= read -r line; do
+      line="${line%%#*}"
+      line="$(printf '%s' "$line" | tr -d '[:space:]' | sed 's/^-//')"
+      [ -n "$line" ] && [ "$line" != "endpoints:" ] && endpoints+=("$line")
+    done < "$ENDPOINTS_FILE"
+  else
+    endpoints=(all)
+  fi
+  local attempted=0 failed=0
+  echo "[$(date -Is)] $m over ${#endpoints[@]} endpoint(s): ${endpoints[*]}" | tee -a "$log"
+  record_progress "$m" "-" "START ${#endpoints[@]} endpoints"
+
+  for endpoint in "${endpoints[@]}"; do
+    if ! battery_ok; then
+      local msg
+      msg="$(battery_report)"
+      echo "[$(date -Is)] BATTERY STOP before ${m}/${endpoint}: ${msg}" | tee -a "$log"
+      echo "Stopping cleanly BETWEEN endpoints. Everything already written is intact; rerun with"
+      echo "the same command and --resume to continue from ${endpoint}."
+      record_progress "$m" "$endpoint" "BATTERY STOP ${msg}"
+      return 10
+    fi
+    record_progress "$m" "$endpoint" "start"
+    OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 nice -n 10 \
+      $ADMET_RUN train model \
+        --model "$m" --dataset "$endpoint" --seeds "$SEEDS" --resume \
+        --results "${RESULTS_DIR}/ablation_${m}_scratch.parquet" \
+        >> "$log" 2>&1
+    local rc=$?
+    record_progress "$m" "$endpoint" "end rc=${rc}"
+    echo "[$(date -Is)] $m/$endpoint rc=${rc}"
+    attempted=$((attempted + 1))
+    [ "$rc" -ne 0 ] && failed=$((failed + 1))
+  done
+
+  # A configuration in which every endpoint failed has NOT finished, and must not be reported as
+  # though it had. The 127 incident printed "CONFIG DONE" and then "GRID COMPLETE" after running
+  # nothing at all -- and a downstream queue watching for that sentinel would have started over
+  # zero results. "Exited" is not "succeeded".
+  if [ "$attempted" -gt 0 ] && [ "$failed" -eq "$attempted" ]; then
+    echo "[$(date -Is)] CONFIG $m FAILED: all ${attempted} endpoint(s) returned non-zero" | tee -a "$log"
+    record_progress "$m" "-" "CONFIG FAILED all ${attempted} endpoints non-zero"
+    return 11
+  fi
+  if [ "$failed" -gt 0 ]; then
+    echo "[$(date -Is)] CONFIG $m PARTIAL: ${failed} of ${attempted} endpoint(s) failed" | tee -a "$log"
+    record_progress "$m" "-" "CONFIG PARTIAL ${failed}/${attempted} failed"
+    return 0
+  fi
+  echo "[$(date -Is)] CONFIG $m DONE -> $log"
+  record_progress "$m" "-" "CONFIG DONE"
 }
 
 if [ -n "$PROBE_ENDPOINT" ]; then
@@ -244,25 +378,48 @@ if [ -n "$PROBE_ENDPOINT" ]; then
 fi
 
 # A simple job-slot loop rather than `xargs -P`, so the per-config log paths stay explicit.
+#
+# At --jobs 1 the configurations run in the FOREGROUND, one after another, so a battery stop in
+# the first one aborts the queue instead of being swallowed by `wait`. Without this, a stop on
+# fusion_all would be followed immediately by gnn_lstm starting on the same dying battery --
+# which is the opposite of what the guard is for, and the ordering (fusion_all first) exists
+# precisely because compute is scarce enough that the second config may never run.
 running=0
 for m in "${CONFIGS[@]}"; do
-  run_config "$m" &
-  running=$((running + 1))
-  if [ "$running" -ge "$JOBS" ]; then
-    wait -n 2>/dev/null || wait
-    running=$((running - 1))
+  if [ "$JOBS" -le 1 ]; then
+    run_config "$m"
+    rc=$?
+    if [ "$rc" -eq 11 ]; then
+      echo "=== SWEEP ABORTED $(date -Is): $m could not run a single endpoint ==="
+      echo "Not continuing to the remaining configurations; the fault is environmental,"
+      echo "not specific to this configuration, and running them would repeat it 8 more times."
+      exit 11
+    fi
+    if [ "$rc" -eq 10 ]; then
+      echo "=== SWEEP STOPPED ON BATTERY $(date -Is) ==="
+      echo "Remaining configurations NOT started: ${CONFIGS[*]}"
+      echo "Everything written so far is intact. Rerun the same command to continue."
+      exit 10
+    fi
+  else
+    run_config "$m" &
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then
+      wait -n 2>/dev/null || wait
+      running=$((running - 1))
+    fi
   fi
 done
 wait
 echo "=== all configurations finished $(date -Is) ==="
 
-uv run --no-sync python -c "
+$PY_RUN -c "
 from pathlib import Path
 from admet.eval.report import merge_to
 merge_to(Path('results'), Path('results/ablation.parquet'))
 print('merged -> results/ablation.parquet')
 "
-uv run --no-sync admet eval ablation --results results/ablation.parquet || true
+$ADMET_RUN eval ablation --results results/ablation.parquet || true
 echo "=== GRID COMPLETE $(date -Is) ==="
 
 if [ "$THEN_FEASIBILITY" -eq 1 ]; then
@@ -270,7 +427,7 @@ if [ "$THEN_FEASIBILITY" -eq 1 ]; then
   # Queued rather than concurrent: the corpus is 49,607 reactions and memory is the constraint.
   # Early stopping on val/loss is wired in feasibility/train.py, so --max-epochs is a ceiling.
   OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 nice -n 10 \
-    uv run --no-sync admet feasibility train \
+    $ADMET_RUN feasibility train \
       --reactions ../data/uspto/reactions.parquet \
       --out-dir artifacts/feasibility --seed 0 \
       >> "${LOGS}/feasibility_train.log" 2>&1

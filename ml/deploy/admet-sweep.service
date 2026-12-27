@@ -1,0 +1,70 @@
+# A systemd USER service for the architecture sweep, so a power cut costs the in-flight endpoint
+# rather than the sweep.
+#
+# WHY THIS EXISTS. The sweep has now been lost three ways: `setsid nohup ... & disown` (killed with
+# the agent session), a plain background job (same), and `screen` (survives a session teardown but
+# not a reboot -- the machine died an hour in on battery under GPU load). systemd is the only one
+# of the four that a reboot does not end.
+#
+#   install:  cp deploy/admet-sweep.service ~/.config/systemd/user/
+#             systemctl --user daemon-reload
+#             loginctl enable-linger "$USER"      # start at BOOT, not at login
+#             systemctl --user enable --now admet-sweep.service
+#   watch:    journalctl --user -u admet-sweep.service -f
+#             tail -f ml/artifacts/runs/logs/progress_fusion_all.tsv
+#   stop:     systemctl --user disable --now admet-sweep.service
+#
+# `enable-linger` is the part that is easy to miss: without it a user service starts when the user
+# logs in, so after an unattended reboot the sweep would sit there not running, which is exactly
+# the silent-nothing-happening failure CLAUDE.md 7a is about.
+
+[Unit]
+Description=ADMET architecture sweep (fusion_all, then gnn_lstm)
+# Not After=network.target: nothing here needs the network. The datasets are on disk and
+# PyTDC is not called during a sweep.
+
+[Service]
+Type=simple
+# PATH under a user service is minimal and does NOT include pyenv's shim directory, which is why
+# `uv run` was command-not-found and 16 endpoints "completed" in 432ms. The script now prefers
+# .venv/bin/admet, a real file needing no PATH; this line only keeps the uv fallback usable.
+Environment=PATH=%h/Desktop/Dev/Projects/Personal/ADMET-drug-prdiction/ml/.venv/bin:%h/.pyenv/shims:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Desktop/Dev/Projects/Personal/ADMET-drug-prdiction/ml
+
+# fusion_all FIRST. It is the only configuration containing the DNN branch, so it is the only one
+# that can test whether fusion beats the baseline -- the question the project's conclusion rests
+# on. gnn_lstm fuses two branches that both lose to the DNN on 22/22, so if fusion_all fails,
+# gnn_lstm's result changes nothing. --jobs 1 keeps them sequential and lets a battery stop in
+# fusion_all abort the queue rather than handing the dying battery to gnn_lstm.
+ExecStart=/usr/bin/env bash scripts/run_grid.sh \
+    --jobs 1 \
+    --endpoints-file configs/sweep/architecture_8.yaml \
+    --battery-min 25 \
+    fusion_all gnn_lstm
+
+# Restart=always so an OOM kill, a segfault or a hard power cut brings the sweep back; --resume
+# makes the restart cheap, because every (endpoint, seed) already recorded is skipped.
+Restart=always
+RestartSec=60
+
+# The two DELIBERATE exits must not be fought:
+#   0  = the sweep finished. Restarting a finished sweep would spin every 60s forever.
+#   10 = the battery guard stopped it between endpoints. Restarting would immediately re-enter the
+#        same low-battery state, and the restart loop would burn the remaining charge discovering
+#        that repeatedly. It restarts at the next boot instead, by which time the machine is
+#        plugged in -- which is the only condition under which continuing is correct.
+# A SIGKILL is reported as a signal rather than an exit status, so it still restarts.
+RestartPreventExitStatus=0 10
+
+# Training is long and must not be killed for being slow to stop.
+TimeoutStopSec=300
+KillSignal=SIGINT
+# A SIGINT that lands mid-write is the failure this project has been bitten by. Lightning handles
+# SIGINT by finishing the current step and writing a checkpoint, so the signal is deliberate.
+KillMode=mixed
+
+StandardOutput=append:%h/Desktop/Dev/Projects/Personal/ADMET-drug-prdiction/ml/artifacts/runs/logs/sweep_service.log
+StandardError=inherit
+
+[Install]
+WantedBy=default.target

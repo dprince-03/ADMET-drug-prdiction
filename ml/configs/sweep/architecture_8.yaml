@@ -1,0 +1,49 @@
+# The architecture sweep's endpoint selection -- PRE-REGISTERED 2026-12-27, before any
+# fusion_all run existed and before the cut-down gnn_lstm sweep was relaunched.
+#
+# WHY 8 AND NOT 22. The full 22 is the BENCHMARK TABLE. It has to be run once, for the winning
+# configuration, because comparability with published numbers is the whole point of the TDC
+# protocol (CLAUDE.md 2). It is not what decides whether fusion helps -- that is an architecture
+# question, and an architecture question does not need 22 endpoints to answer. Compute on this
+# machine is now scarce and interruptible, so it goes to the question, not to the table.
+#
+# WHY THESE 8. Two per metric, one from the small end and one from the large end of each, which
+# gives metric coverage and size coverage from one rule rather than two competing ones:
+#
+#   metric     small                              large
+#   roc-auc    dili (423)                         ames (6,518)
+#   spearman   half_life_obach (598)              clearance_microsome_az (991)
+#   pr-auc     cyp2c9_substrate_... (600)         cyp2c9_veith (10,794)
+#   mae        caco2_wang (803)                   lipophilicity_astrazeneca (3,779)
+#
+# Size range 423 -> 10,794, a 25x span, with all four size bands occupied: under 600 (2),
+# 600-1,100 (3), 1,100-4,000 (1), over 6,000 (2).
+#
+# DECLARED LIMITATIONS, so they are not discovered later as though they were surprises:
+#
+# * `spearman` cannot span the size range. All four spearman endpoints sit between 598 and 999,
+#   so its "large" is 991. Nothing in the selection can fix that; it is a property of TDC.
+# * `half_life_obach` is the noisiest endpoint in wave 1 (dnn sd 0.0976). It is kept BECAUSE of
+#   that, not despite it: a fusion result that survives the noisiest endpoint is worth more than
+#   one measured only where variance is low.
+# * `caco2_wang` is the endpoint the gate was developed and calibrated on, and in the 6-endpoint
+#   gnn_lstm comparison it carried the largest effect by far (+1.47 sd against a +0.38 sd mean).
+#   It is kept for continuity with the pregate/prewarmup/warmup history, but any aggregate over
+#   these 8 is ALSO reported with it excluded, because an intervention measured on its own tuning
+#   endpoint is not measured.
+#
+# WHY THE SELECTION IS NOT OUTCOME-DRIVEN. It was written before fusion_all had a single row. Of
+# the 8, five already have gnn_lstm results -- but those five are simply the alphabetically-early
+# endpoints the interrupted sweep reached first, which is independent of their results. Preferring
+# them saves compute without biasing the comparison. Checked by
+# test_the_eight_endpoints_are_the_pre_registered_selection.
+
+endpoints:
+  - dili                            # roc-auc,  423
+  - half_life_obach                 # spearman, 598
+  - cyp2c9_substrate_carbonmangels  # pr-auc,   600
+  - caco2_wang                      # mae,      803
+  - clearance_microsome_az          # spearman, 991
+  - lipophilicity_astrazeneca       # mae,    3,779
+  - ames                            # roc-auc, 6,518
+  - cyp2c9_veith                    # pr-auc, 10,794
