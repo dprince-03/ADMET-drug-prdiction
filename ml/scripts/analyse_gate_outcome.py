@@ -48,6 +48,29 @@ that already collapsed onto the better branch has nothing to gain. 0.0376 assume
 the better branch's performance in full, which is optimistic, so the confirmation threshold is set
 at roughly half of it.
 
+FLAGGED 2026-12-27, NOT FIXED: 0.0671 is not a quantity. It averages margins on three scales --
+
+    ames                    roc-auc    0.0418      by metric:  roc-auc   0.0407  (n=2)
+    bbb_martins             roc-auc    0.0397                  mae       0.0754  (n=1)
+    caco2_wang              mae        0.0754                  spearman  0.0910  (n=2)
+    clearance_hepatocyte_az spearman   0.1238
+    clearance_microsome_az  spearman   0.0582
+
+-- and a MAE margin, an AUROC margin and a Spearman margin are not the same kind of number. The
+headline figure is largely an artefact of which metrics are in the set of six: five AUROC endpoints
+and one Spearman would have produced a materially lower "expected gain" with nothing about the gate
+having changed.
+
+This PROPAGATES into the threshold. 0.0376 = 0.0671 x 0.560 inherits it, and CONFIRM_MIN_GAIN was
+set as roughly half of 0.0376 -- so the pre-registered threshold is itself derived from a
+non-quantity, not merely applied to one. Read any CONFIRMS or REFUTES with that in mind.
+
+Left standing on purpose. It is pinned by test_the_thresholds_are_the_ones_that_were_pre_registered,
+and correcting it mid-experiment -- in the direction that makes a confirmation easier to reach -- is
+the move pre-registration exists to prevent. The replacement form is specified and tested below for
+the warmup criterion: standardise each endpoint's gain by that endpoint's own pooled per-seed sd.
+Any future criterion in this project uses that form; this one is read honestly instead.
+
 -------------------------------------------------------------------------------------------
 SCOPE: WHAT THE gnn_lstm SWEEP CAN AND CANNOT ANSWER
 

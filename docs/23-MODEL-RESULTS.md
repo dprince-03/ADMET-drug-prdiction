@@ -720,6 +720,47 @@ The gain is the margin times the fraction that collapsed the wrong way, because 
 the better branch has nothing to gain. 0.0376 assumes the fix recovers the better branch in full,
 which is optimistic, so the confirmation threshold is set at roughly half of it.
 
+> **FLAGGED 2026-12-27 — the mean margin is not a quantity, and the threshold descends from it.**
+>
+> The 0.0671 above averages margins measured on three different scales. Recomputed from the 30
+> pre-fix rows:
+>
+> | endpoint | metric | margin |
+> |---|---|---:|
+> | `ames` | roc-auc | 0.0418 |
+> | `bbb_martins` | roc-auc | 0.0397 |
+> | `caco2_wang` | mae | 0.0754 |
+> | `clearance_hepatocyte_az` | spearman | 0.1238 |
+> | `clearance_microsome_az` | spearman | 0.0582 |
+> | | **mean** | **0.0678** |
+>
+> A MAE margin, an AUROC margin and a Spearman margin are not the same kind of number, and their
+> mean is not a measurement of anything. Grouped by metric the sub-means are roc-auc **0.0407**,
+> mae **0.0754**, spearman **0.0910** — so the headline figure is largely an artefact of which
+> metrics happen to be in the set of six. Had the overlap been five AUROC endpoints and one
+> Spearman, the "expected gain" would have come out materially lower, with nothing about the gate
+> having changed.
+>
+> **This propagates.** `0.0376` is `0.0671 × 0.560`, so it inherits the defect; and
+> `CONFIRM_MIN_GAIN = 0.020` was set as "roughly half of 0.0376", so the pre-registered threshold
+> is *itself* derived from a non-quantity, not merely applied to one. Any `CONFIRMS` or `REFUTES`
+> this criterion returns should be read with that in mind.
+>
+> **Not fixed, deliberately.** It was pre-registered and is pinned by
+> `test_the_thresholds_are_the_ones_that_were_pre_registered`; changing a threshold after seeing
+> the result it is about to judge is the exact move pre-registration exists to prevent — and the
+> correction would be in the direction that makes a confirmation easier to reach. The replacement
+> is already specified and tested for the warmup criterion below: standardise each endpoint's gain
+> by that endpoint's own pooled per-seed sd
+> (`test_the_effect_is_standardised_so_endpoint_scales_do_not_dominate`). Any future criterion in
+> this project uses that form. This one is left standing, with its defect stated, because a
+> criterion quietly improved mid-experiment is worth less than a flawed one read honestly.
+>
+> Audited at the same time: wave 1's headline is a **count** (22 of 22), not an average, so it is
+> unaffected. The `0.0672` reparameterisation gain is `caco2_wang` alone — one endpoint, one
+> metric — so it is a quantity. No ADR quotes an averaged figure. The defect is confined to the
+> three numbers in this block and the threshold derived from them.
+
 **The decision rule, pre-registered:**
 
 | verdict | condition |
@@ -854,11 +895,25 @@ raw differences across three scales is not a meaningful quantity
 known weakness, recorded here and deliberately left standing, because it was pre-registered and
 changing it after seeing a result is the exact move pre-registration exists to prevent.
 
-**It is also not yet answerable.** The `prewarmup` arm was only ever run on `caco2_wang` — 5 rows,
-one endpoint. Until it exists on at least 4 endpoints the criterion returns `INSUFFICIENT DATA` by
-design, for the same reason the single-endpoint probe could not return `CONFIRMS`
-(`test_a_single_endpoint_cannot_judge_the_warmup`). Answering it needs an explicit re-run of the 6
-overlapping endpoints at `gate_warmup_epochs: 0`.
+#### Status of the warmup question: `INSUFFICIENT DATA`, and that is the final entry
+
+Not a loose end. The entry is complete and closed as follows:
+
+| | |
+|---|---|
+| **Declared** | 2026-12-27, before the 22-endpoint sweep was launched, with four outcomes and a pinned threshold |
+| **Verdict** | `INSUFFICIENT DATA` |
+| **Why undecidable** | the comparison arm exists at **one endpoint**. `prewarmup` was only ever run on `caco2_wang` — 5 rows. The criterion needs 4 of the 6 overlapping endpoints, for the same reason the single-endpoint probe could not return `CONFIRMS` (`test_a_single_endpoint_cannot_judge_the_warmup`) |
+| **What would resolve it** | re-running the 6 overlapping endpoints at `gate_warmup_epochs: 0`, about 2–3 hours |
+| **Why that was not run** | **the parent question is open.** The warmup is a parameter of the fusion gate, and whether the fusion gate is worth having at all is what the `gnn_lstm` and `fusion_all` sweeps decide. If fusion buys nothing, the warmup question dies with it — so resolving it now risks hours spent tuning a parameter of an abandoned component |
+
+The ordering is deliberate and worth stating as a rule: **a conditional question is not answered
+before the question it is conditional on.** The measured numbers so far — `−0.0101` raw, `−0.29`
+standardised, on one endpoint — are recorded above and are not a verdict.
+
+If the sweeps establish that fusion is worth keeping, this entry is reopened and the 6-endpoint
+`prewarmup` arm is the first thing queued. If they do not, this entry stands as written and the
+warmup is retired alongside the gate.
 
 ### What the gnn_lstm sweep can and cannot answer
 
