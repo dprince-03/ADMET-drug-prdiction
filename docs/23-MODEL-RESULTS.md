@@ -1046,7 +1046,9 @@ same transfer problem as anything else derived from it, so *"five of six endpoin
 readily a statement about the guard as about the gate.
 
 `scripts/gate_diagnosis.py` describes each of the 160 (endpoint, seed, branch) cells instead of
-scoring it. The guard's single pass/fail collapses five different behaviours:
+scoring it. The guard's single pass/fail collapses five different behaviours. **The counts below
+are the state BEFORE the warmup-selection fix**, which is what the diagnosis was run on; the after
+is at the end of this section.
 
 | state | cells | what it is | is it a bug? |
 |---|---:|---|---|
@@ -1064,6 +1066,29 @@ near-constant without being held.
 
 Source: `scripts/gate_diagnosis.py --results results/ablation_fusion_all_scratch.parquet`, over
 `fusion_all`'s 40 completed runs.
+
+#### After the fix: no held cells, and two thirds of the gate routing
+
+Re-diagnosed on the merged record once the 8 affected runs had been redone:
+
+| state | before | after |
+|---|---:|---:|
+| ROUTING | 82 (51.2%) | **103 (64.4%)** |
+| HELD | 32 (20.0%) | **0** |
+| MOSTLY SHUT | 27 (16.9%) | 32 (20.0%) |
+| PINNED OPEN | 12 (7.5%) | 14 (8.8%) |
+| NARROW | 5 (3.1%) | 7 (4.4%) |
+| PINNED SHUT | 2 (1.2%) | 4 (2.5%) |
+
+Every held cell is gone — the fix is total on the thing it targeted, not partial. Routing rises to
+roughly two thirds, and the near-constant categories grow only in proportion to the cells freed up.
+Source: `scripts/gate_diagnosis.py --results results/ablation_fusion_all_scratch.parquet`, before
+and after the merge.
+
+**This matters for how the verdict reads.** `FUSION DOES NOT PAY` is now a statement about a fusion
+model whose gate demonstrably routes on two thirds of its cells and is held on none of them. It is
+not a verdict over a broken component, which is the objection it would otherwise have invited and
+which was stated in advance as the thing that would make a stop verdict wrong.
 
 #### HELD is model selection reaching inside the warmup hold, not a gate failure
 
@@ -1357,11 +1382,10 @@ table; below that, fusion is written up as a negative result per CLAUDE.md §4 a
 question is closed. Reported on three axes — magnitude, consistency, harm — with the awkward band
 (direction right, magnitude immaterial) pre-registered as a stop.
 
-**Where the evidence stands, and why no number here is a result yet.** Five of the seven held-out
-endpoints have reached 5 seeds. **Four of the five fail the gate-health guard**, so they measure a
-broken gate rather than fusion, and the criterion withholds them and returns `GATE UNHEALTHY`
-rather than a verdict. One endpoint, `lipophilicity_astrazeneca`, has a healthy gate; one endpoint
-is not six.
+**Where the evidence stood while this was drafted** — superseded by the verdict below, kept
+because the draft was written before it and editing a draft to match its outcome defeats the point
+of drafting early. At the time: five of seven endpoints complete, four of them failing the
+gate-health guard, criterion returning `GATE UNHEALTHY` over one usable endpoint.
 
 The per-endpoint effects are recorded in the preceding section for diagnosis, not as findings.
 Taking any of them as the answer would be the §1 hypothesis error with the sign flipped: a
@@ -1375,18 +1399,81 @@ been shown to exist.
 > withheld for gate health, so the magnitude route cannot be computed at all on the present data,
 > and the number no longer describes the situation. It is not a prediction that was tested.
 
-<!-- PENDING: the conclusion. Do not write this section until fusion_verdict.py returns an
-     outcome other than GATE UNHEALTHY or INSUFFICIENT DATA. It currently returns GATE UNHEALTHY
-     (exit 6) over 1 usable endpoint of 7. Writing a conclusion before then means writing it
-     against partial, gate-broken data -- which is the thing this draft exists to avoid. -->
+#### THE VERDICT: FUSION DOES NOT PAY
 
-#### PENDING -- the verdict
+`scripts/fusion_verdict.py` returned **`FUSION DOES NOT PAY`** (exit 5) on 2026-12-27, over all
+7 held-out endpoints at 5 valid seeds each, after the warmup-selection fix and the re-run of the 8
+affected runs. Recorded as it stands, per the last-round declaration committed before the re-run.
 
-**Not yet written.** `scripts/fusion_verdict.py` returns `GATE UNHEALTHY` (exit 6): one usable
-held-out endpoint of seven, six needed. This section stays empty until the criterion returns
-`FUSION PAYS` or `FUSION DOES NOT PAY` over runs with a healthy gate. The decision rule is already
-fixed above, so when the verdict arrives this section records which branch of it fired and nothing
-more.
+| endpoint | metric | raw | pooled sd | effect |
+|---|---|---:|---:|---:|
+| `clearance_microsome_az` | spearman | +0.0331 | 0.0214 | **+1.54** |
+| `ames` | roc-auc | +0.0099 | 0.0112 | +0.88 |
+| `half_life_obach` | spearman | +0.0499 | 0.0884 | +0.57 |
+| `cyp2c9_substrate_carbonmangels` | pr-auc | +0.0044 | 0.0311 | +0.14 |
+| `lipophilicity_astrazeneca` | mae | −0.0101 | 0.0112 | −0.90 |
+| `dili` | roc-auc | −0.0410 | 0.0381 | −1.07 |
+| `cyp2c9_veith` | pr-auc | −0.0085 | 0.0057 | **−1.49** |
+
+- **MAGNITUDE: mean −0.05 sd**, against the pre-registered +0.5 sd. Not a near miss — essentially
+  zero.
+- **CONSISTENCY: positive on 4 of 7.** The route requires all seven, so it is out.
+- **HARM: materially worse on 3** — `cyp2c9_veith`, `dili`, `lipophilicity_astrazeneca`.
+- For contrast, the tuning endpoint `caco2_wang` alone: **−0.78 sd**, not averaged in.
+
+Source: `scripts/fusion_verdict.py` over `results/ablation_fusion_all_scratch.parquet` (40 runs,
+8 endpoints, every `best_epoch ≥ 5`) against `results/ablation.parquet` (`model=dnn`).
+
+**What this actually says, stated precisely.** A mean of −0.05 sd is *not* "fusion is worse". It is
+**fusion being indistinguishable from the fingerprint DNN on average**, with real per-endpoint
+variation around that zero: materially better on one endpoint (+1.54 sd), materially worse on three,
+and within noise on the rest. The honest summary is that a five-branch gated fusion — a GNN
+foundation model, a BiLSTM, a CNN, a descriptor DNN and two learned gates — buys **nothing on
+average** over a model that is an ECFP4 fingerprint and two dense layers, while costing far more to
+train, tune and serve, and while being actively harmful on 3 of 7 endpoints.
+
+> **The clean data changed the answer's shape, which is why the re-run was worth half an hour.**
+> Before the fix, the usable set was 3 endpoints at a mean of −0.75 sd. After it, 7 endpoints at
+> −0.05 sd. A write-up produced from the pre-fix data would have reported fusion as clearly harmful
+> and been wrong about the magnitude by 0.70 sd — a bad basis for the right conclusion.
+>
+> Source: `scripts/fusion_verdict.py` before and after the merge of
+> `/tmp` re-run records into `results/ablation_fusion_all_scratch.parquet`; the pre-merge record is
+> the parent commit's version of that file.
+
+**Per CLAUDE.md §4 this is reported as substance, not embarrassment.** It is also the project's
+second independent finding pointing the same way: wave 1 established that the DNN beats the GNN and
+the BiLSTM on 22 endpoints out of 22, and this establishes that combining them with the DNN behind
+a learned gate does not recover the difference. The architecture question is **closed**.
+
+**What is NOT claimed.** That fusion cannot work on this problem; that gating is a bad idea in
+general; that a different gate parameterisation would not do better. The claim is bounded to what
+was measured: *this* fusion, under *this* training regime, at 5 seeds on *these* 7 endpoints,
+against *our* DNN. The limitations below bound it further.
+
+#### A limitation found during the re-run: the seed is not the only source of variance
+
+> `dili` seed 4 was run twice under identical configuration — once to verify the fix, once in the
+> re-run — and scored **0.8691** and **0.8885**, selecting epoch 7 and epoch 5. A delta of
+> **0.0193** at the same seed, against a cross-seed pooled sd for that endpoint of **0.0381**.
+> Run-to-run nondeterminism is roughly half the seed-to-seed spread.
+>
+> Source: two runs of `admet train model --model fusion_all --dataset dili --seeds 4` recorded in
+> separate scratch parquets; the second is the `dili` seed-4 row now in
+> `ml/results/ablation_fusion_all_scratch.parquet`, and the pooled sd is from
+> `scripts/fusion_verdict.py`.
+
+This is ordinary GPU nondeterminism — scatter-add in the GNN branch is not deterministic by default
+— and it was not introduced by anything here. But it means **"5 seeds" does not measure 5
+independent samples of the quantity of interest**: the reported cross-seed sd conflates seed
+variation with run variation, and therefore *understates* total uncertainty. Every standardised
+effect in this document inherits that.
+
+It compounds the power limitation declared above rather than replacing it, and it does not change
+this verdict: a mean of −0.05 sd against a +0.5 sd bar is not a conclusion that turns on
+uncertainty of this size. It would matter a great deal to any *per-endpoint* claim, and none is
+made here. Recorded as the first measurement of it in this project; `torch.use_deterministic_algorithms`
+has never been enabled and that remains open.
 
 ### fusion_all's gate failed the project's own health guard, and nobody checked
 
@@ -1508,7 +1595,7 @@ most — the inference comes from there being no exceptions
 > consistency. A relaunched sweep over a repaired gate is a fresh pre-registration in which the
 > consistency route is declared *before* any data, which is where it belongs. The route therefore
 > stands for future sweeps and decides nothing about this one
-> (`test_the_consistency_route_argument_was_withdrawn_and_the_sweep_yields_no_verdict`).
+> (`test_the_consistency_route_did_not_fire_and_the_argument_for_it_stays_withdrawn`).
 >
 > The reasoning *for* a consistency axis never depended on `dili` and is unaffected: a count is the
 > right instrument when consistency is the finding. Only the mid-sweep admissibility argument fell.

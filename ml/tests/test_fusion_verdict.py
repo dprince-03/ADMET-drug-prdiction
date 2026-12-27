@@ -245,23 +245,19 @@ def test_the_consistency_route_needs_all_positive_not_most(tree: Path) -> None:
     assert "not all, so the consistency route is out" in text
 
 
-def test_the_consistency_route_argument_was_withdrawn_and_the_sweep_yields_no_verdict() -> None:
-    """WITHDRAWN 2026-12-27, the same day it was made.
+def test_the_consistency_route_did_not_fire_and_the_argument_for_it_stays_withdrawn() -> None:
+    """The withdrawal stands, and the clean data settled it a different way than expected.
 
-    The consistency route was added after data had started arriving. The argument offered for
-    that being admissible was: `dili` is complete and negative, every consistency route needs
-    every held-out endpoint positive, therefore the route is already unreachable and can only
-    make a future verdict stricter.
+    The consistency route was added mid-sweep on this argument: `dili` is complete and negative,
+    every consistency route needs every held-out endpoint positive, so the route is already
+    unreachable and can only make a future verdict stricter. THAT ARGUMENT WAS VOID -- dili's runs
+    failed the gate-health guard and later turned out to have selected inside the warmup hold, and
+    an unreachability claim resting on a withdrawn number is not a claim.
 
-    THAT ARGUMENT IS VOID. dili's five runs fail the gate-health guard (10 of 20 cells), so its
-    -1.50 sd is not a measurement of fusion and cannot be leaned on to bound anything. An
-    unreachability claim resting on a withheld number is not a claim.
-
-    What is true instead, and what this asserts: the health gate makes the question moot for this
-    sweep. With four of five completed endpoints withheld, NO route can return a verdict here --
-    not magnitude, not consistency. A relaunched sweep over a fixed gate is a fresh
-    pre-registration where the consistency route is declared before any data, which is where it
-    belongs. So the route stands for future sweeps and decides nothing about this one.
+    On the clean data the route is out for a plain reason instead: 4 of 7 held-out endpoints are
+    positive, not 7 of 7. So it did not fire, it did not rescue anything, and the verdict came from
+    the magnitude route -- but that is an outcome, not a vindication of the argument, and the
+    argument stays withdrawn.
     """
     record = Path(__file__).resolve().parents[1] / "results/ablation_fusion_all_scratch.parquet"
     baseline_path = Path(__file__).resolve().parents[1] / "results/ablation.parquet"
@@ -269,20 +265,20 @@ def test_the_consistency_route_argument_was_withdrawn_and_the_sweep_yields_no_ve
         pytest.skip("records not present")
     fv = _load_fv()
     fusion = pd.read_parquet(record)
-    if "dili" not in set(fusion["dataset"]):
-        pytest.skip("dili has not landed yet")
     baseline_all = pd.read_parquet(baseline_path)
     baseline = baseline_all[baseline_all["model"] == "dnn"]
     names = fv.selection(
         Path(__file__).resolve().parents[1] / "configs/sweep/architecture_8.yaml"
     )
-    outcome, _reasons, measurements = fv.verdict(fusion, baseline, names)
+    _outcome, reasons, measurements = fv.verdict(fusion, baseline, names)
 
-    # dili's gate failed the guard, so it is withheld and its sign bounds nothing.
-    assert fv.gate_health(fusion, "dili")["healthy"] is False
-    assert "dili" in measurements["unhealthy"]
-    # And no route can decide this sweep either way.
-    assert outcome not in {"FUSION PAYS", "FUSION DOES NOT PAY"}
+    if measurements["n"] < fv.MIN_ENDPOINTS_TO_DECIDE:
+        pytest.skip("not enough usable endpoints yet")
+    # The route requires ALL held-out endpoints positive. It did not fire.
+    assert measurements["all_positive"] is False
+    assert not any("CONSISTENCY route" in r for r in reasons)
+    # And no run in the record selected inside the hold any more.
+    assert measurements["held_runs"] == []
 
 
 def test_harm_is_tracked_separately_and_not_folded_into_the_mean(tree: Path) -> None:
