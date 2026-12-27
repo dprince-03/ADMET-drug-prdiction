@@ -22,6 +22,36 @@ point: `--report` prints the counts so the ratio is legible.
 
     python scripts/check_doc_claims.py                     # from ml/
     python scripts/check_doc_claims.py --docs ../docs --tests tests --report
+
+-------------------------------------------------------------------------------------------
+THE SECOND CHECK: AN UNSOURCED NUMBER IS INVISIBLE TO THE FIRST ONE
+
+Added 2026-12-27, after this checker passed a quantitative claim that was simply wrong.
+
+The flag on CONFIRM_MIN_GAIN asserted that standardising "runs in the direction that makes a
+confirmation easier to reach". Computed afterwards, it does not. The checker above reported
+`0 claim(s) marked [unverified]` while that sentence stood, and was right to: the sentence cited
+nothing, so there was nothing to verify. **The first check only inspects claims that cite
+something. A claim with no citation passes by being invisible to it** -- which inverts the
+incentive, because the cheapest way to satisfy the gate is to assert without sourcing.
+
+So: a blockquote block containing a measured-looking number must carry SOME source marker -- a
+cited test, a referenced file, a link, or an explicit [unverified]. It cannot check that the
+source supports the number; no script can. It makes the unsourced case loud instead of silent.
+
+Scope, stated because it is deliberately crude:
+
+* Only BLOCKQUOTE blocks (`>`), which is where this project puts annotation, retraction and
+  flagging -- the reasoning, as opposed to the record. Ordinary prose is not scanned; it is
+  usually adjacent to the table it describes, and scanning it produced mostly noise.
+* The unit is the BLOCK, not the line. Line granularity flagged 15 places, almost all of them
+  continuation lines of a block that cites its source three lines further down. Block
+  granularity flagged 2, both real. The checker is useless if its output is ignored.
+* "Measured-looking" means a decimal with three or more places. Integers, percentages, dates and
+  two-place decimals are not matched. This misses real claims -- "22 of 22" is quantitative and
+  passes -- and that is the tuning, not an oversight.
+* Table rows inside a blockquote are not scanned for the number, only for the marker: a table IS
+  the record, and requiring every row to cite something is how a checker gets switched off.
 """
 
 from __future__ import annotations
@@ -41,6 +71,18 @@ CITATION = re.compile(r"`(test_[a-z0-9_]+)`")
 UNVERIFIED = re.compile(r"(?<!`)\[unverified\](?!`)", re.IGNORECASE)
 
 DEFINITION = re.compile(r"^\s*(?:async\s+)?def\s+(test_[a-z0-9_]+)\s*\(", re.MULTILINE)
+
+# A measured-looking number: three or more decimal places. Two-place decimals are mostly prices,
+# versions and section numbers; three is where this project's measurements start (0.0206, 0.3497).
+MEASUREMENT = re.compile(r"(?<![\w.])\d+\.\d{3,}(?![\w])")
+
+# Anything that points somewhere a reader can check: a cited test, a referenced file, a link.
+SOURCE_MARKER = re.compile(
+    r"`test_[a-z0-9_]+`|`[^`]+\.(?:py|md|yaml|yml|parquet|csv|json)`|\]\(", re.IGNORECASE
+)
+
+# A table row, inside a blockquote or not. Scanned for markers, not for numbers.
+TABLE_ROW = re.compile(r"^\s*>?\s*\|")
 
 
 def test_names(tests: Path) -> set[str]:
@@ -68,6 +110,43 @@ def unverified_markers(docs: Path) -> list[tuple[Path, int]]:
             if UNVERIFIED.search(line):
                 markers.append((path, number))
     return markers
+
+
+def quote_blocks(lines: list[str]) -> list[tuple[int, list[str]]]:
+    """Contiguous runs of blockquote lines, as (first line number, lines)."""
+    found: list[tuple[int, list[str]]] = []
+    current: list[str] = []
+    start = 0
+    for number, line in enumerate(lines, start=1):
+        if line.lstrip().startswith(">"):
+            if not current:
+                start = number
+            current.append(line)
+        elif current:
+            found.append((start, current))
+            current = []
+    if current:
+        found.append((start, current))
+    return found
+
+
+def unsourced_numbers(docs: Path) -> list[tuple[Path, int, str]]:
+    """Blockquote blocks asserting a measured number with nothing to check it against."""
+    flagged: list[tuple[Path, int, str]] = []
+    for path in sorted(docs.rglob("*.md")):
+        for start, body in quote_blocks(path.read_text(encoding="utf-8").splitlines()):
+            whole = "\n".join(body)
+            prose = "\n".join(line for line in body if not TABLE_ROW.match(line))
+            if not MEASUREMENT.search(prose):
+                continue
+            if SOURCE_MARKER.search(whole) or UNVERIFIED.search(whole):
+                continue
+            excerpt = next(
+                (line.strip(" >") for line in body if MEASUREMENT.search(line)),
+                body[0].strip(" >"),
+            )
+            flagged.append((path, start, excerpt[:96]))
+    return flagged
 
 
 def check(docs: Path, tests: Path) -> tuple[dict[str, list[tuple[Path, int]]], set[str]]:
@@ -100,6 +179,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(pending)} claim(s) marked [unverified]")
         for path, number in pending:
             print(f"  {path}:{number}")
+
+    unsourced = unsourced_numbers(args.docs)
+    if args.report:
+        print(f"{len(unsourced)} reasoning block(s) asserting a number with no source")
+        for path, number, excerpt in unsourced:
+            print(f"  {path}:{number}  {excerpt}")
+
+    if unsourced:
+        print(
+            f"\n{len(unsourced)} reasoning block(s) assert a measured number and cite nothing:",
+            file=sys.stderr,
+        )
+        for path, number, excerpt in unsourced:
+            print(f"  {path}:{number}  {excerpt}", file=sys.stderr)
+        print(
+            "\nThe first check only inspects claims that cite something, so an unsourced number "
+            "passes by being invisible to it. Cite the test, the script or the record that "
+            "produced the number, or mark the block [unverified] and say why.",
+            file=sys.stderr,
+        )
+        return 1
 
     if missing:
         print(f"\n{len(missing)} cited test(s) do not exist:", file=sys.stderr)

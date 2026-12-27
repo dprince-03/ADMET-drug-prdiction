@@ -101,3 +101,91 @@ def test_the_real_documentation_tree_passes() -> None:
     cited, missing = check_doc_claims.check(root / "docs", root / "ml" / "tests")
     assert not missing, f"orphaned citations: {sorted(missing)}"
     assert len(cited) > 10, "the convention is not actually in use; retrofit was not applied"
+
+
+# ── the second check: an unsourced number is invisible to the first one ─────────
+# Added 2026-12-27. The first check only inspects claims that CITE something, so a quantitative
+# assertion with no citation passes by being invisible to it -- which is how a claim about the
+# standardised correction's direction got through while the checker reported 0 unverified.
+def test_an_unsourced_number_in_a_reasoning_block_fails(tree: tuple[Path, Path]) -> None:
+    """THE REGRESSION. This exact shape passed the old checker with a clean report."""
+    docs, tests = tree
+    (docs / "a.md").write_text(
+        "> The correction runs in the direction that makes a confirmation easier to reach,\n"
+        "> since the mean margin of 0.0671 sits above the threshold.\n",
+        encoding="utf-8",
+    )
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 1
+
+
+def test_citing_a_test_anywhere_in_the_block_sources_it(tree: tuple[Path, Path]) -> None:
+    """The unit is the BLOCK, not the line. Line granularity flagged 15 places in the real docs,
+    almost all continuation lines of a block that cites its source further down; block
+    granularity flagged 2, both real. A checker whose output gets ignored is not a checker."""
+    docs, tests = tree
+    (docs / "a.md").write_text(
+        "> The mean margin is 0.0671 across the six endpoints, which is not a quantity\n"
+        "> because they are scored on three scales.\n"
+        ">\n"
+        "> Proven by `test_one_that_exists`.\n",
+        encoding="utf-8",
+    )
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_naming_the_record_the_number_came_from_sources_it(tree: tuple[Path, Path]) -> None:
+    """A results file is a legitimate source: it is what a reader would open to check."""
+    docs, tests = tree
+    (docs / "a.md").write_text(
+        "> The gate work bought 0.0672 on this endpoint.\n"
+        ">\n"
+        "> Source: `results/ablation_gnn_lstm_pregate.parquet`, 5 seeds.\n",
+        encoding="utf-8",
+    )
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_an_explicit_unverified_marker_is_an_accepted_escape(tree: tuple[Path, Path]) -> None:
+    """Declaring the gap is the existing convention and must stay cheaper than hiding it."""
+    docs, tests = tree
+    (docs / "a.md").write_text(
+        "> Roughly 0.0376 is expected here. [unverified] -- not yet recomputed from the record.\n",
+        encoding="utf-8",
+    )
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_a_table_row_inside_a_block_is_not_itself_an_assertion(tree: tuple[Path, Path]) -> None:
+    """A table IS the record. Requiring every row to cite something is how a gate gets switched
+    off, so rows are scanned for markers and not for numbers."""
+    docs, tests = tree
+    (docs / "a.md").write_text(
+        "> | endpoint | sd |\n> |---|---:|\n> | `ames` | 0.0253 |\n> | `bbb_martins` | 0.0244 |\n",
+        encoding="utf-8",
+    )
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_ordinary_prose_is_out_of_scope_and_that_is_the_tuning(tree: tuple[Path, Path]) -> None:
+    """Deliberately crude. Scanning prose produced mostly noise because prose sits next to the
+    table it describes; blockquotes are where this project puts annotation and flagging. The
+    limit is recorded as a limit rather than presented as coverage."""
+    docs, tests = tree
+    (docs / "a.md").write_text("The mean margin is 0.0671 across the six endpoints.\n")
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_a_two_place_decimal_is_not_treated_as_a_measurement(tree: tuple[Path, Path]) -> None:
+    """Versions, section numbers and percentages are two places; this project's measurements
+    start at three. Another declared limit of the tuning."""
+    docs, tests = tree
+    (docs / "a.md").write_text("> Version 2.15 of torch, and roughly 0.50 is chance.\n")
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_the_real_documentation_tree_has_no_unsourced_numbers(tree: tuple[Path, Path]) -> None:
+    """Drives the check over the committed docs, which is what CI does. Skipped if absent."""
+    docs = Path(__file__).resolve().parents[2] / "docs"
+    if not docs.is_dir():
+        pytest.skip("documentation tree not present")
+    assert check_doc_claims.unsourced_numbers(docs) == []

@@ -410,14 +410,23 @@ def test_the_script_states_what_the_gnn_lstm_sweep_cannot_answer() -> None:
     assert "DOES NOT" in doc
 
 
-def test_standardising_is_not_the_permissive_direction() -> None:
-    """Pins a numeric claim in docs/23-MODEL-RESULTS.md that was first ASSERTED and was wrong.
+def test_the_standardised_correction_has_no_determinable_direction() -> None:
+    """Pins a numeric claim in docs/23-MODEL-RESULTS.md that was asserted twice and wrong twice.
 
-    The flag on CONFIRM_MIN_GAIN originally said the standardised correction "runs in the direction
-    that makes a confirmation easier to reach". It does not. Computed from the committed pre-fix
-    record: under equal raw gain on every endpoint the standardised criterion fires LATER than the
-    raw one, and is stricter on 4 of the 6 endpoints individually. The decision to leave the
-    threshold alone therefore rests on the pre-registration rule, not on the edit's direction.
+    First it said the standardised correction "runs in the direction that makes a confirmation
+    easier to reach". Computed, it does not. Then it said the correction is "marginally stricter",
+    which over-claims in the same way: that holds only under EQUAL raw gain on every endpoint, and
+    the real gains will not be equal.
+
+    This pins the honest version -- the direction is NOT DETERMINABLE in advance -- by asserting
+    both halves of why:
+
+      * standardising is MORE PERMISSIVE on at least one endpoint (low seed noise), so a result
+        concentrated there passes standardised and fails raw;
+      * and STRICTER on a majority (high seed noise), so a spread-out result does the opposite.
+
+    Both being true at once is exactly what makes the direction depend on data that has not
+    arrived. That unknowability, not a claimed direction, is why the threshold is left alone.
 
     Skipped rather than failed where the record is absent, so a fresh clone without results does
     not fail CI on a claim about data it does not have.
@@ -434,12 +443,20 @@ def test_standardising_is_not_the_permissive_direction() -> None:
     assert len(sds) == 6, f"expected the 6 overlapping endpoints, got {sorted(sds)}"
 
     # The raw-equivalent of a 0.5 sd threshold, endpoint by endpoint.
-    stricter = [name for name, sd in sds.items() if 0.5 * sd > outcome.CONFIRM_MIN_GAIN]
-    assert len(stricter) == 4, f"expected 4 stricter endpoints, got {sorted(stricter)}"
+    equivalent = {name: outcome.WARMUP_MATERIAL_EFFECT * sd for name, sd in sds.items()}
+    stricter = [n for n, eq in equivalent.items() if eq > outcome.CONFIRM_MIN_GAIN]
+    permissive = [n for n, eq in equivalent.items() if eq < outcome.CONFIRM_MIN_GAIN]
 
-    # Under equal raw gain everywhere: standardised fires at 0.5 / mean(1/sd), raw at 0.020.
+    # BOTH directions are present. This is the whole claim: neither is "the" direction.
+    assert stricter, "no endpoint is stricter under standardisation"
+    assert permissive, "no endpoint is more permissive under standardisation"
+    assert len(stricter) == 4, f"expected 4 stricter, got {sorted(stricter)}"
+    assert sorted(permissive) == ["ames", "bbb_martins"], sorted(permissive)
+
+    # And the uniform-gain case, which is the only one that yields a single number, is a near tie
+    # -- so even the averaged comparison does not establish a direction worth acting on.
     fires_standardised = 0.5 / statistics.mean(1.0 / sd for sd in sds.values())
-    assert fires_standardised > outcome.CONFIRM_MIN_GAIN, (
-        "standardising was claimed to be the permissive direction; it fires later, not sooner"
-    )
     assert fires_standardised == pytest.approx(0.0206, abs=0.0005)
+    assert abs(fires_standardised - outcome.CONFIRM_MIN_GAIN) < 0.002, (
+        "a near tie under uniform gain; a confident direction should not be read from it"
+    )

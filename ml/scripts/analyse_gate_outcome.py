@@ -84,9 +84,18 @@ force:
     clearance_microsome_az  sd 0.0611 -> 0.0306   STRICTER
 
 Under equal raw gain on every endpoint the standardised criterion fires at g >= 0.0206 against the
-raw 0.0200: marginally STRICTER, and stricter on 4 of 6 endpoints. Standardising does not loosen or
-tighten uniformly -- it redistributes strictness toward the high-variance endpoints, which is its
-purpose. The decision to leave the threshold stands on the pre-registration rule alone.
+raw 0.0200, marginally stricter. But that assumption will not hold -- real gains differ per endpoint
+and standardising is MORE PERMISSIVE on ames and bbb_martins, so a result concentrated on those two
+passes standardised and fails raw. Which criterion is looser therefore depends on gains that have
+not arrived, and IS NOT DETERMINABLE IN ADVANCE. Standardising redistributes strictness toward the
+high-variance endpoints rather than loosening or tightening uniformly; that is its purpose.
+
+That unknowability is why the threshold stays. The pre-registration rule is asymmetric: it exists
+to prevent OUTCOME-DRIVEN LOOSENING, not to freeze criteria on principle. Were the correction
+demonstrably stricter in every case the objection would not apply and the fix would be an
+improvement worth making mid-flight. It is not demonstrable, so the edit cannot be distinguished
+from one that happens to help the result -- and an edit that cannot be distinguished from
+outcome-driven is treated as outcome-driven.
 
 -------------------------------------------------------------------------------------------
 SCOPE: WHAT THE gnn_lstm SWEEP CAN AND CANNOT ANSWER

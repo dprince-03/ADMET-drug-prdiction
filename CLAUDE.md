@@ -147,6 +147,39 @@ non-empty. Three concrete forms this takes:
 The question to ask of any new code is not "is it tested?" but **"what would fail if I deleted the
 body of this function?"** If the answer is "nothing, for a while", it is not wired in.
 
+## 7a. A script with no injectable paths is a script whose logic is untested
+
+Its bugs do not announce themselves; they present as *nothing happening*. Twice now:
+
+| what | the bug | how it presented |
+|---|---|---|
+| `eval ablation` | hardcoded paths, no `--results`, no `--dry-run` | exited 0 and printed a block of shell |
+| `run_grid.sh --wait-for` | waited for `22/22`, a **success-only** trigger | a wave that ended at 20/22 meant the queued wave never started, the 48-hour deadline expired, and nothing on disk said so |
+
+Both passed review. Both were unreachable by any test, because every path they touched was a
+literal — a results directory, a log file, a completion condition — so there was no way to drive
+them except to run the real thing for ten hours and see.
+
+This is the same disease as §7 and it has a specific cure, because orchestration scripts cannot be
+unit-tested in the ordinary way:
+
+- **Any script that gates, queues, or decides gets a `--check-only` mode.** It evaluates its
+  condition once, prints the verdict and the evidence, and exits without doing the work. Distinct
+  exit codes for the distinct answers, not just 0 and 1.
+- **Every path it reads or writes is an argument**, defaulting to the production value. A test
+  that cannot point the script at a fixture directory is a test that cannot run.
+- **A test drives it as a subprocess**, over fixture files, asserting each branch — including the
+  branch where the upstream thing *failed* rather than succeeded
+  (`tests/test_grid_terminal_trigger.py`).
+
+Until all three exist, the script is not done, whatever it does when run by hand.
+
+**And a trigger waits for a terminal state, never for success.** "All 22 present" is not the
+condition; "all 22 present, or the upstream job has stopped" is. Anything downstream of a
+success-only condition silently never runs on the day the upstream job fails — which is the day it
+mattered. When the terminal state is reached short, the missing work is **written to a file**, not
+to a terminal buffer that dies with the session.
+
 ---
 
 ## Stack
@@ -207,6 +240,8 @@ The backend never loads a model and never installs Python. It calls `ml/serve` o
 2. Unit test covering the behaviour, passing
 3. **A test that runs it the way the system will**, asserting the artefact it produces exists and
    is non-empty — see §7. A passing unit test does not establish that anything calls it.
+3a. If it gates, queues or decides: a `--check-only` mode, every path an argument, and a
+   subprocess test covering the upstream-failed branch — see §7a.
 4. `ruff check` and `mypy` clean
 5. Config entry added if it introduces a tunable
 6. Docs updated if it changes an interface or a documented decision, with each behavioural claim

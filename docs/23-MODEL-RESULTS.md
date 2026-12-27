@@ -18,6 +18,9 @@ admet eval report --results results/ --model <config> --out ../docs/_generated/<
 > The same caveat voids the stage-1 reading on that endpoint. Transfer cannot be measured into a
 > model that did not learn the task; 0.5855 and 0.5421 are two draws from near-chance, and the
 > gap between them is probably not an effect in either direction.
+>
+> Source: both figures are rows of `results/ablation.parquet`, model `gnn`, dataset
+> `bioavailability_ma`, 5 seeds.
 
 ---
 
@@ -759,7 +762,7 @@ which is optimistic, so the confirmation threshold is set at roughly half of it.
 > **CORRECTED 2026-12-27, same day.** The paragraph above originally ended "and the correction
 > would be in the direction that makes a confirmation easier to reach". **That was asserted, not
 > computed, and it is wrong.** Computed from the pre-fix record
-> (`test_standardising_is_not_the_permissive_direction`):
+> (`test_the_standardised_correction_has_no_determinable_direction`):
 >
 > | endpoint | per-seed sd | raw-equivalent of a 0.5 sd threshold | vs 0.020 |
 > |---|---:|---:|---|
@@ -770,17 +773,28 @@ which is optimistic, so the confirmation threshold is set at roughly half of it.
 > | `clearance_hepatocyte_az` | 0.1267 | 0.0633 | **stricter** |
 > | `clearance_microsome_az` | 0.0611 | 0.0306 | **stricter** |
 >
-> Under the simplest comparable assumption — the same raw gain on every endpoint — the
-> standardised criterion fires at **g ≥ 0.0206** against the raw criterion's **g ≥ 0.0200**. It is
-> marginally *stricter* overall, and **4 of 6** endpoints individually. What standardising actually
-> does is not loosen or tighten uniformly: it *redistributes* strictness toward the high-variance
-> endpoints, which is the point of it. `clearance_hepatocyte_az` at sd 0.1267 becomes three times
-> harder to pass; `ames` at sd 0.0253 becomes easier.
+> **The direction is unknown, and that is the finding.** Under the simplest comparable assumption
+> — the *same* raw gain on every endpoint — the standardised criterion fires at **g ≥ 0.0206**
+> against the raw criterion's **g ≥ 0.0200**, marginally stricter. But that assumption will not
+> hold: the real gains will differ per endpoint, and standardising is **more permissive** on
+> `ames` and `bbb_martins`. A result concentrated on those two passes standardised and fails raw.
+> So which criterion is the looser one *depends on the gains that have not arrived yet*, and
+> cannot be settled now.
 >
-> So the decision to leave the threshold alone rests on the pre-registration rule **alone** — a
-> criterion is not edited while the sweep it will judge is running — and not on any claim about
-> which way the edit would cut. The decision is unchanged; one of its two stated reasons was not a
-> fact.
+> What standardising does is not loosen or tighten uniformly: it *redistributes* strictness toward
+> the high-variance endpoints, which is the point of it. `clearance_hepatocyte_az` at sd 0.1267
+> becomes roughly three times harder to pass; `ames` at sd 0.0253 becomes easier.
+>
+> **That unknowability is precisely why the threshold stays.** The pre-registration rule is
+> asymmetric: it exists to prevent *outcome-driven loosening*, not to freeze criteria on
+> principle. Had the correction been demonstrably stricter in every case, the objection would not
+> apply and the fix would simply be an improvement worth making mid-flight. It is not
+> demonstrable, so the edit cannot be distinguished from one that happens to help the result —
+> and an edit that cannot be distinguished from outcome-driven is treated as outcome-driven.
+>
+> Two reasons were originally given for leaving it. One of them — "the correction runs in the
+> permissive direction" — was asserted, then computed and found reversed, and is now established
+> as *not determinable in advance*. The decision was always resting on the other one.
 >
 > Worth recording as a repeat of this project's own lesson: that sentence asserted a plausible
 > direction *in the same block as flagging someone else's uncomputed figure*. It read as reasoning
@@ -904,6 +918,10 @@ inside the noise, on one endpoint, and roughly a sixth of the reparameterisation
 > **Do not let the second comparison stand in for the first.** Reading "0.3497 → 0.3597" as the
 > gate result says the gate work bought nothing. The gate work bought 0.0672; the *warmup* is the
 > part that is currently neutral-to-slightly-negative, and only on one endpoint.
+>
+> Source: `results/ablation_gnn_lstm_pregate.parquet`,
+> `results/ablation_gnn_lstm_prewarmup.parquet` and `results/ablation_gnn_lstm_scratch.parquet`,
+> `caco2_wang`, 5 seeds each.
 
 What the warmup did do is the thing it was added for. Seed 2 — the seed that pinned the graph
 branch for every molecule — went from a p90−p10 spread of 0.027 to **0.521**, its `lstm`
