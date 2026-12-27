@@ -77,7 +77,11 @@ if [ ${#CONFIGS[@]} -eq 0 ]; then
 fi
 
 cd "$(dirname "$0")/.." || exit 1
-LOGS="artifacts/runs/logs"
+# Injectable, so a test can point the driver at a fixture tree instead of writing into the real
+# artefact directory. Added 2026-12-27 after a test of the gate-health block, written minutes
+# after CLAUDE.md 7a went in, wrote its fixture log into artifacts/runs/logs and then passed by
+# reading it back from there -- a literal path with a fallback that silently reads production.
+LOGS="${LOGS_DIR:-artifacts/runs/logs}"
 mkdir -p "$LOGS"
 export PYTHONUNBUFFERED=1
 
@@ -87,8 +91,15 @@ export PYTHONUNBUFFERED=1
 # (endpoint, config) pairs in 432ms and printed "GRID COMPLETE". A sweep in which nothing ran
 # reported success. Prefer the venv's own console script, which is a real file on disk and needs
 # no PATH at all; fall back to uv; abort loudly if neither can actually execute.
+#
+# ADMET_RUN and PY_RUN may be pre-set in the environment, which is the only way a test can drive
+# the rc=0 branch of the endpoint loop -- and therefore the only way the mandatory gate-health
+# block is reachable without ten hours of real training (CLAUDE.md 7a: a script whose paths are
+# all literals has no testable logic). Production passes neither and resolves as before.
 VENV_BIN="$(pwd)/.venv/bin"
-if [ -x "${VENV_BIN}/admet" ] && [ -x "${VENV_BIN}/python" ]; then
+if [ -n "${ADMET_RUN:-}" ] && [ -n "${PY_RUN:-}" ]; then
+  echo "runner  : ${ADMET_RUN}  (from the environment)"
+elif [ -x "${VENV_BIN}/admet" ] && [ -x "${VENV_BIN}/python" ]; then
   ADMET_RUN="${VENV_BIN}/admet"
   PY_RUN="${VENV_BIN}/python"
 elif command -v uv >/dev/null 2>&1; then
@@ -347,7 +358,42 @@ run_config() {
     echo "[$(date -Is)] $m/$endpoint rc=${rc}"
     attempted=$((attempted + 1))
     [ "$rc" -ne 0 ] && failed=$((failed + 1))
+
+    # GATE HEALTH: run and REPORT on every endpoint, ALWAYS. Not optional, and deliberately NOT
+    # enforcing (CLAUDE.md 7a).
+    #
+    # Mandatory to run, because the previous arrangement had it behind --probe-endpoint, which
+    # defaults to empty and which the systemd unit did not pass -- so 40 runs across 8 endpoints
+    # went unchecked and five of the first six would have failed. A halt condition that is opt-in
+    # is not a halt condition.
+    #
+    # NOT enforcing, because of what the check then found: the guard's criteria require variable
+    # per-sample routing, and 27 of 160 cells fail it for routing clearly while shutting a branch
+    # for most molecules -- which is the gate working, not failing. Its thresholds were also
+    # calibrated on caco2_wang, the one endpoint whose gate benefit is known not to generalise.
+    # A guard whose criteria can fail correct behaviour must not have the power to kill runs.
+    # Execution and enforcement are separated on purpose: this records, a human decides.
+    if [ "$rc" -eq 0 ]; then
+      local health_log="${LOGS}/gate_health_${m}.log"
+      {
+        echo "=== ${m}/${endpoint} at $(date -Is) ==="
+        $PY_RUN scripts/check_gate_health.py \
+          --results "${RESULTS_DIR}/ablation_${m}_scratch.parquet" --endpoint "$endpoint" 2>&1
+        echo "health_exit=$? endpoint=${endpoint} config=${m}"
+      } >> "$health_log"
+      record_progress "$m" "$endpoint" "gate health recorded -> ${health_log}"
+    fi
   done
+
+  # Report the health tally; still not enforcing.
+  if [ -f "${LOGS}/gate_health_${m}.log" ]; then
+    local hp hf
+    hp=$(grep -c '^health_exit=0 ' "${LOGS}/gate_health_${m}.log" 2>/dev/null || true)
+    hf=$(grep -c '^health_exit=[1-9]' "${LOGS}/gate_health_${m}.log" 2>/dev/null || true)
+    echo "[$(date -Is)] GATE HEALTH ${m}: ${hp:-0} passed, ${hf:-0} failed -- REPORTED, not enforced" \
+      | tee -a "$log"
+    record_progress "$m" "-" "GATE HEALTH ${hp:-0} pass ${hf:-0} fail (not enforced)"
+  fi
 
   # A configuration in which every endpoint failed has NOT finished, and must not be reported as
   # though it had. The 127 incident printed "CONFIG DONE" and then "GRID COMPLETE" after running

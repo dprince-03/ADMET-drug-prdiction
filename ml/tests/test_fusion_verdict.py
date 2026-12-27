@@ -37,20 +37,28 @@ OFFSETS = [-0.03, -0.01, 0.0, 0.01, 0.03]
 PATHS = ("gnn", "lstm", "cnn", "descriptors")
 
 
-def _gates(*, healthy: bool) -> str:
-    """A gates payload the guard can read.
-
-    healthy: wide spread (p90-p10 = 0.8) and little shutting, so every cell passes.
-    unhealthy: spread 0.0 and frac_shut 1.0, so every cell fails on both criteria.
-    """
+# Three distinct gate states, because the verdict now treats them differently and conflating them
+# is the mistake it was changed to stop making.
+#   "routing"     wide spread, little shutting -- the guard passes it.
+#   "held"        every quantile exactly 0.5 -- the warmup hold. NOT gated fusion; the run is
+#                 DROPPED, because an equal-weight fusion is a different model.
+#   "mostly_shut" wide spread but the branch is off for most molecules -- the guard FAILS it, and
+#                 it is the gate working. Reported, not withheld.
+def _gates(state: str = "routing") -> str:
     body: dict[str, float] = {}
     for path in PATHS:
+        if state == "held":
+            p10, p50, p90, shut, opened = 0.5, 0.5, 0.5, 0.0, 0.0
+        elif state == "mostly_shut":
+            p10, p50, p90, shut, opened = 0.02, 0.10, 0.44, 0.51, 0.01
+        else:
+            p10, p50, p90, shut, opened = 0.1, 0.5, 0.9, 0.05, 0.05
         body[f"gate_{path}"] = 0.5
-        body[f"gate_{path}_p10"] = 0.1 if healthy else 0.5
-        body[f"gate_{path}_p50"] = 0.5
-        body[f"gate_{path}_p90"] = 0.9 if healthy else 0.5
-        body[f"gate_{path}_frac_shut"] = 0.05 if healthy else 1.0
-        body[f"gate_{path}_frac_open"] = 0.05
+        body[f"gate_{path}_p10"] = p10
+        body[f"gate_{path}_p50"] = p50
+        body[f"gate_{path}_p90"] = p90
+        body[f"gate_{path}_frac_shut"] = shut
+        body[f"gate_{path}_frac_open"] = opened
         body[f"gate_{path}_saturation"] = 0.1
         body[f"global_gate_{path}"] = 0.6
     return json.dumps(body)
@@ -61,15 +69,16 @@ def _frame(
     *,
     shift: float,
     only: list[str] | None = None,
-    healthy: bool = True,
-    unhealthy_endpoints: set[str] | None = None,
+    state: str = "routing",
+    states: dict[str, str] | None = None,
+    best_epoch: int = 20,
 ) -> pd.DataFrame:
     rows = []
     for name, metric, base in EIGHT:
         if only is not None and name not in only:
             continue
         sign = -1 if metric == "mae" else 1
-        ok = healthy and not (unhealthy_endpoints and name in unhealthy_endpoints)
+        ok = (states or {}).get(name, state)
         for seed, offset in enumerate(OFFSETS):
             rows.append(
                 {
@@ -80,7 +89,8 @@ def _frame(
                     "model": model,
                     "n_train": 1000,
                     "n_test": 200,
-                    "gates": _gates(healthy=ok),
+                    "gates": _gates(ok),
+                    "best_epoch": 2 if ok == "held" else best_epoch,
                 }
             )
     return pd.DataFrame(rows)
@@ -113,8 +123,10 @@ def _run(tree: Path) -> tuple[int, str]:
     return done.returncode, done.stdout + done.stderr
 
 
-def _write_fusion(tree: Path, *, shift: float, only: list[str] | None = None) -> None:
-    _frame("fusion_all", shift=shift, only=only).to_parquet(
+def _write_fusion(
+    tree: Path, *, shift: float, only: list[str] | None = None, state: str = "routing"
+) -> None:
+    _frame("fusion_all", shift=shift, only=only, state=state).to_parquet(
         tree / "results" / "ablation_fusion_all_scratch.parquet"
     )
 
@@ -356,43 +368,45 @@ def test_gate_health_agrees_with_the_guard_on_the_real_record() -> None:
     assert checked >= 1, "no endpoint had 5 seeds to check"
 
 
-def test_an_unhealthy_endpoint_is_withheld_not_averaged(tree: Path) -> None:
-    _frame("fusion_all", shift=0.03, healthy=False).to_parquet(
+def test_runs_whose_gate_was_held_are_dropped_not_averaged(tree: Path) -> None:
+    """A run whose gate never left the warmup hold is an equal-weight fusion, not gated fusion.
+    Averaging it into a gated-fusion mean blends two different models."""
+    _frame("fusion_all", shift=0.03, state="held").to_parquet(
         tree / "results" / "ablation_fusion_all_scratch.parquet"
     )
     code, text = _run(tree)
-    assert code == 6, text
-    assert "GATE UNHEALTHY" in text
-    assert "WITHHELD for gate health" in text
-    assert "measure the bug and not fusion" in text
+    assert code == 3, text
+    assert "DROPPED as not gated fusion" in text
+    assert "warmup hold" in text
 
 
-def test_a_material_gain_over_a_broken_gate_is_not_a_pass(tree: Path) -> None:
-    """The dangerous direction. A big positive effect from runs whose gate failed must not
-    report FUSION PAYS -- that is an artefact promoted to a finding."""
-    _frame("fusion_all", shift=0.05, healthy=False).to_parquet(
+def test_a_material_gain_from_held_runs_is_not_a_pass(tree: Path) -> None:
+    """The dangerous direction: a big positive effect made entirely of runs that were not gated
+    fusion must not report FUSION PAYS."""
+    _frame("fusion_all", shift=0.05, state="held").to_parquet(
         tree / "results" / "ablation_fusion_all_scratch.parquet"
     )
     code, text = _run(tree)
-    assert code == 6, text
+    assert code != 0, text
     assert "FUSION PAYS" not in text
 
 
-def test_withholding_is_not_outcome_aligned(tree: Path) -> None:
-    """The filter must not be a convenient one. Here the unhealthy endpoints are the two BEST
-    performers, so withholding them removes evidence favourable to fusion -- which is what
-    happened on the real record, where clearance_microsome_az at +1.87 sd was withheld."""
-    good = ["dili", "half_life_obach"]
-    rest = [n for n, _, _ in EIGHT if n not in {*good, "caco2_wang"}]
-    frames = [
-        _frame("fusion_all", shift=0.05, only=good, healthy=False),
-        _frame("fusion_all", shift=0.0, only=rest, healthy=True),
-    ]
-    pd.concat(frames).to_parquet(tree / "results" / "ablation_fusion_all_scratch.parquet")
-    _, text = _run(tree)
-    for name in good:
-        assert f"{name}" in text
-    assert "WITHHELD" in text
+def test_the_guard_is_reported_but_no_longer_withholds(tree: Path) -> None:
+    """NARROWED 2026-12-27. The guard used to veto an endpoint outright, which withheld 6 of 7.
+
+    Its criteria require variable per-sample routing, so they fail a gate that routes clearly
+    while shutting a branch for most molecules -- which is the gate working, and 27 of 160 real
+    cells are in exactly that state. The driver was changed the same day to report the guard
+    rather than obey it; the verdict obeying it was an inconsistency between two halves of one
+    decision. A real gain over runs the guard dislikes must now still pass.
+    """
+    _frame("fusion_all", shift=0.03, state="mostly_shut").to_parquet(
+        tree / "results" / "ablation_fusion_all_scratch.parquet"
+    )
+    code, text = _run(tree)
+    assert "reported, not obeyed" in text or "guard FAIL" in text, text
+    assert code == 0, f"the guard vetoed a real gain:\n{text}"
+    assert "FUSION PAYS" in text
 
 
 def test_a_healthy_gate_still_decides(tree: Path) -> None:

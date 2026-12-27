@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -311,3 +312,74 @@ def test_the_eight_endpoints_are_the_pre_registered_selection() -> None:
     assert totals.min() < 500
     assert totals.max() > 10_000
     assert totals.max() / totals.min() > 20
+
+
+
+def _run_with_stub_runner(tmp_path: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Drive run_grid.sh with a runner that just succeeds.
+
+    The gate-health block sits behind `rc == 0`, so a bogus endpoint (which fails) cannot reach
+    it. Substituting the runner is the only way to exercise the success branch without real
+    training -- which is exactly why ADMET_RUN is injectable.
+    """
+    stub = tmp_path / "stub-admet"
+    stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+    stub.chmod(0o755)
+    endpoints = tmp_path / "e.yaml"
+    endpoints.write_text("endpoints:\n  - fake_endpoint_one\n")
+    results = tmp_path / "res"
+    results.mkdir()
+    logs = tmp_path / "logs"
+    env = {
+        **os.environ,
+        "ADMET_RUN": str(stub),
+        "PY_RUN": sys.executable,
+        "LOGS_DIR": str(logs),
+    }
+    done = subprocess.run(
+        [
+            "bash", str(_GRID), "--jobs", "1",
+            "--endpoints-file", str(endpoints),
+            "--results-dir", str(results),
+            "fakemodel",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=900,
+        env=env,
+        cwd=_GRID.parent.parent,
+    )
+    # No fallback to the production log directory. A fallback is how the first version of this
+    # helper passed: LOGS was a literal, the fixture log landed in artifacts/runs/logs, and the
+    # helper read it back from there and called it a pass.
+    return done, logs
+
+
+# ── the gate-health check is mandatory to RUN, and deliberately not to ENFORCE ──
+# It used to sit behind --probe-endpoint, which defaults to empty and which the systemd unit did
+# not pass, so 40 runs went unchecked and five of the first six endpoints would have failed. The
+# artefact proving it ran is a fresh entry in its log (CLAUDE.md 7b), not that the call returned.
+def test_gate_health_runs_on_every_endpoint_without_being_asked(tmp_path: Path) -> None:
+    """No --probe-endpoint anywhere in the invocation, and the log must still appear."""
+    done, logs = _run_with_stub_runner(tmp_path)
+    log = logs / "gate_health_fakemodel.log"
+    assert log.is_file(), f"no gate health log; output was:\n{done.stdout[-1500:]}"
+    body = log.read_text()
+    assert body.strip(), "gate health log is empty -- a zero-byte file counts as missing"
+    assert "health_exit=" in body, body[:400]
+
+
+def test_gate_health_is_reported_but_does_not_abort_the_config(tmp_path: Path) -> None:
+    """A guard whose criteria can fail CORRECT behaviour must not kill runs.
+
+    27 of 160 cells fail it for routing clearly while shutting a branch for most molecules, which
+    is the gate working; and its thresholds were calibrated on caco2_wang, the one endpoint whose
+    gate benefit is known not to generalise. So execution and enforcement are separated: it
+    records on every endpoint, and a human decides.
+    """
+    done, _logs = _run_with_stub_runner(tmp_path)
+    out = done.stdout + done.stderr
+    assert "GATE HEALTH" in out, out[-800:]
+    assert "not enforced" in out, out[-800:]
+    # A failing health check must not be the reason a config stops.
+    assert "WAVE ABORTED" not in out

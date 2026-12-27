@@ -1037,6 +1037,176 @@ failure recorded rather than the threshold moved. The reason for leaving it is i
 for not moving it now is that a threshold adjusted after seeing the number it rejected is not a
 threshold.
 
+### What the gate is actually doing: five failures, only one of them a bug
+
+Checked 2026-12-27 from records already on disk, no GPU, before any training fix — because every
+threshold in `check_gate_health.py` was calibrated on `caco2_wang`, and `caco2_wang` is the one
+endpoint whose gate benefit is known not to generalise. A guard derived from that endpoint has the
+same transfer problem as anything else derived from it, so *"five of six endpoints fail"* was as
+readily a statement about the guard as about the gate.
+
+`scripts/gate_diagnosis.py` describes each of the 160 (endpoint, seed, branch) cells instead of
+scoring it. The guard's single pass/fail collapses five different behaviours:
+
+| state | cells | what it is | is it a bug? |
+|---|---:|---|---|
+| **ROUTING** | 82 (51.2%) | passes | no |
+| **HELD** | 32 (20.0%) | every quantile *exactly* 0.5 — the warmup hold | **yes, and not in the gate** |
+| **MOSTLY SHUT** | 27 (16.9%) | routes clearly, shuts the branch for >30% of molecules | **no — the gate working** |
+| **PINNED OPEN** | 12 (7.5%) | near-constant at an extreme | unresolved |
+| **NARROW** | 5 (3.1%) | spread under 0.15 but quantiles distinct and interior — still routing | **no — fails while working** |
+| **PINNED SHUT** | 2 (1.2%) | near-constant at zero | unresolved |
+
+**The gate is not genuinely degenerate across endpoints.** Over half the cells route cleanly.
+Of the cells the guard fails: 20% are the warmup artefact below, 20% (NARROW + MOSTLY SHUT) are
+the gate distinguishing molecules and being failed for it, and only 8.7% are genuinely
+near-constant without being held.
+
+Source: `scripts/gate_diagnosis.py --results results/ablation_fusion_all_scratch.parquet`, over
+`fusion_all`'s 40 completed runs.
+
+#### HELD is model selection reaching inside the warmup hold, not a gate failure
+
+`gate_warmup_epochs: 5` holds every gate at exactly 0.5, by construction, for the first five
+epochs. Early stopping is free to select a checkpoint from inside that window, and it did:
+
+> The 8 runs whose gate is HELD on every branch are **exactly** the 8 runs with
+> `best_epoch < 5` — identical sets, not merely overlapping. `ames` seeds 0, 2, 4 (epochs 2, 2, 3),
+> `caco2_wang` seed 2 (4), `clearance_microsome_az` seeds 1, 2 (4, 3), `dili` seed 4 (2),
+> `half_life_obach` seed 3 (2).
+>
+> So **8 of 40 `fusion_all` runs — one in five — are not gated models at all.** They are
+> equal-weight fusions, and they were averaged into every per-endpoint mean and every effect size
+> reported before today.
+>
+> Source: `results/ablation_fusion_all_scratch.parquet`, `gates` and `best_epoch` columns;
+> correspondence asserted by
+> `test_the_runs_whose_gate_is_held_are_exactly_those_selected_inside_the_warmup_hold`.
+
+This is a **selection** bug, fixed in the training loop by forbidding selection before the hold
+ends. It is categorically not more gate tuning.
+
+#### The guard now runs on every endpoint and enforces nothing
+
+Two changes, deliberately opposed:
+
+- **Mandatory to run.** It sat behind `--probe-endpoint`, which defaults to empty and which the
+  systemd unit did not pass, so 40 runs went unchecked. It now runs and records after every
+  endpoint, and the artefact proving it ran is a fresh entry in its log, not a returned call
+  (`test_gate_health_runs_on_every_endpoint_without_being_asked`).
+- **Forbidden to enforce.** Its criteria require variable per-sample routing, so they fail cells
+  for routing clearly while shutting a branch — the gate working. A guard that can fail correct
+  behaviour must not have the power to kill runs
+  (`test_gate_health_is_reported_but_does_not_abort_the_config`).
+
+### The dominant-branch explanation makes a prediction, and the prediction fails
+
+The natural reading of PINNED OPEN on `descriptors` is that the gate has learned what wave 1
+established: the fingerprint DNN beats every other branch on 22 endpoints out of 22, so the optimal
+gate weights that branch near 1.0 and the rest near 0, and a spread of 0.000 there is the gate
+being *right* over the top of an entropy penalty pushing the other way.
+
+That reading is testable. If the gate is pinned open on `descriptors`, `fusion_all` should land
+close to the standalone DNN — a DNN-weighted fusion is a DNN. It does not:
+
+| endpoint | descriptors openness | fusion − DNN |
+|---|---:|---:|
+| `ames` | 0.900 | −0.24 sd |
+| `dili` | 0.792 | **−1.81 sd** |
+| `caco2_wang` | 0.631 | −0.45 sd |
+| `cyp2c9_substrate_carbonmangels` | 0.490 | +0.11 sd |
+| `lipophilicity_astrazeneca` | 0.340 | −0.84 sd |
+| `cyp2c9_veith` | 0.352 | −1.28 sd |
+| `half_life_obach` | 0.306 | +0.15 sd |
+| `clearance_microsome_az` | 0.139 | **+1.79 sd** |
+
+> **Pearson r = −0.529 over 8 endpoints: the more pinned-open the `descriptors` branch, the
+> *worse* fusion does against the standalone DNN.** The prediction is the exact opposite — the
+> most-open endpoints should be where fusion matches the DNN, and they are where it loses most.
+> The single best result, `clearance_microsome_az` at +1.79 sd, has the **least** open descriptors
+> branch of the eight.
+>
+> r at n = 8 is weak evidence and does not establish the reverse. What it does is deny the
+> hypothesis its own prediction, which is enough to stop it being written up as a result.
+>
+> Source: `scripts/branch_dominance.py`; openness is mean `frac_open` on the `descriptors` branch
+> over released (non-HELD) seeds.
+
+**The optimiser is not the explanation either.** `dnn.yaml` and `fusion_all.yaml` carry the same
+`learning_rate: 1.0e-3` and `weight_decay: 1.0e-5`, and the only separate parameter group is the
+gate's own at `gate_lr_scale: 10.0`. The DNN branch inside fusion trains at the same base rate as
+the standalone. That does not rule out gradient interference in the shared trunk; it does rule out
+a learning-rate mismatch.
+
+#### The equal-weight arm looked like the answer and cannot be
+
+The 8 HELD runs are equal-weight fusion with no gate at all, which looked like a free three-way
+comparison: standalone DNN against equal-weight fusion against gated fusion. It returns −0.01 sd
+for equal-weight and −0.25 sd for gated, which reads as the gate costing accuracy.
+
+> **It is confounded and settles nothing.** The gate is HELD *because* those runs stopped inside
+> the warmup window, so "gate off" and "trained briefly" are the same eight runs: `best_epoch`
+> mean **2.8** (range 2–4) against **27.7** (range 5–107) for the released runs. The arms differ
+> by an order of magnitude in training length, so their difference measures gate state and
+> training length together and neither separately.
+>
+> This was written up as "the gate is actively costing accuracy" before the confound was checked,
+> and that claim is withdrawn. Source: `scripts/branch_dominance.py`, which now prints the
+> confound in place of the conclusion.
+
+### Is a fourth fix-and-relaunch cycle justified? What would be different
+
+Asked before doing it, because three rounds of gate work have produced a gate whose only
+measurable benefit is on its own development endpoint, and "one more fix" is how that becomes four.
+
+**The conditional that would have closed this does not fire.** The standing position was: if the
+gate is *genuinely degenerate across endpoints*, stop — document that fusion is untestable under
+this training regime and close `ml/` as a negative result per §4. The diagnosis says it is not
+degenerate. 82 of 160 cells route cleanly, and only 14 are near-constant without being held. So
+"untestable regime" is not an accurate description of what is in the way.
+
+**What is in the way is one bug, and it is a different kind of thing from rounds 1–3:**
+
+| | rounds 1–3 | this |
+|---|---|---|
+| what changed | gate hyperparameters — entropy weight, `gate_lr_scale`, warmup length, entropy form | model **selection**, in the training loop |
+| tuned against | `caco2_wang` | nothing; there is no threshold to choose |
+| evidence it was needed | a gate that looked collapsed | the HELD set and the `best_epoch < 5` set are **identical** |
+| what it costs | a full relaunch | **8 runs, ~30 minutes** |
+
+The fix is to forbid early stopping from selecting a checkpoint inside the warmup hold. It has no
+free parameter, so there is nothing to tune toward a result. Only the 8 affected runs need
+redoing — the other 32 selected at epoch ≥ 5 and the rule does not touch them — and at the measured
+per-seed cost that is **about half an hour of GPU**:
+`ames` 3 seeds (~20 min), `clearance_microsome_az` 2 (~6), `caco2_wang` 1 (~2),
+`dili` 1 (~1), `half_life_obach` 1 (~1).
+
+Source: per-seed durations from `artifacts/runs/logs/progress_fusion_all.tsv`.
+
+> **But that buys a clean test, not a win, and the honest expectation is that fusion still loses.**
+> On the three endpoints with five valid gated runs the mean is **−0.75 sd**, positive on 1 of 3.
+> Across all eight endpoints before any exclusion, fusion trails the standalone DNN on 5 of 8 and
+> by **−0.32 sd** pooled. The dominant-branch story, which was the best available explanation for
+> the pinning, failed its own prediction. Nothing in the evidence points at fusion winning once the
+> selection bug is fixed; it points at the question finally being *askable*.
+>
+> Source: `scripts/fusion_verdict.py` and `scripts/branch_dominance.py` over
+> `results/ablation_fusion_all_scratch.parquet`.
+
+**So both options are live, and the choice is a judgement about what the clean answer is worth:**
+
+1. **Fix selection, re-run 8 runs (~30 min), take the verdict.** Cheap, bounded, no tuning, and it
+   closes the question properly rather than on a technicality. The pre-registered rule then decides
+   without further argument.
+2. **Declare fusion a negative result now**, on the evidence above, write it up per §4, and move to
+   the 22-endpoint benchmark table and the serving layer. Defensible: 20% of runs being invalid
+   does not change a −0.32 sd pooled deficit into a gain, and the architecture question has already
+   consumed three rounds.
+
+Option 1 is recommended **only** because it is half an hour rather than a relaunch. If the fix
+turns out to need a second parameter, or the re-run does not produce a clean verdict, option 2 is
+the answer and this section is the pre-registration of that.
+
 ### DRAFT -- the fusion result
 
 *Drafted 2026-12-27 while the sweep was still running, deliberately: the criterion runs to 6
@@ -1136,18 +1306,34 @@ dated 2026-12-26, from the previous sweep. A halt condition that is opt-in is no
 > Source: `gates` column of `results/ablation_fusion_all_scratch.parquet`, `dili`, all 5 seeds;
 > `best_epoch` from the same rows; `gate_warmup_epochs` from `configs/model/fusion_all.yaml`.
 
-**The verdict now enforces the caveat it already carried.** `fusion_verdict.py` has said from the
-first commit that "a DOES NOT PAY verdict over a broken run is a statement about the bug, not about
-fusion" — and then computed the verdict anyway, which is a caveat as decoration. An endpoint whose
-gate fails the guard is now **withheld from the primary figure** and the run returns
-`GATE UNHEALTHY` (exit 6) rather than any verdict
-(`test_an_unhealthy_endpoint_is_withheld_not_averaged`,
-`test_a_material_gain_over_a_broken_gate_is_not_a_pass`).
+**The verdict enforces the caveat it already carried — on the right thing, after one wrong try.**
+`fusion_verdict.py` had said from its first commit that "a DOES NOT PAY verdict over a broken run
+is a statement about the bug, not about fusion", and then computed the verdict anyway: a caveat as
+decoration. The first fix made the gate-health guard withhold whole endpoints, which withheld six
+of seven.
 
-**The filter is not outcome-aligned, which is the thing to check about any filter.** It withholds
-`clearance_microsome_az` at **+1.87 sd** — the largest positive effect in the sweep, on the worst
-gate of the six — as readily as it withholds `dili` at −1.50. It removes the best evidence *for*
-fusion and the worst evidence *against* it (`test_withholding_is_not_outcome_aligned`).
+**That was wrong, and wrong in the same way the guard is wrong.** It left the driver reporting the
+guard while the verdict obeyed it — two halves of one decision disagreeing — and it enforced
+criteria that fail a gate for routing clearly while shutting a branch, which is the gate working.
+
+The exclusion is now **run-level and narrow**: a run whose gate never left the warmup hold is
+dropped, because it is an equal-weight fusion and not gated fusion at all
+(`test_runs_whose_gate_was_held_are_dropped_not_averaged`,
+`test_a_material_gain_from_held_runs_is_not_a_pass`). NARROW, MOSTLY SHUT and PINNED are behaviour,
+not bugs, and disqualify nothing. The guard's verdict is still printed per endpoint, because what
+the gate did is worth knowing — it just no longer decides what counts
+(`test_the_guard_is_reported_but_no_longer_withholds`).
+
+> **What that changes.** Dropping the 8 held runs rather than withholding 6 endpoints takes the
+> usable held-out set from **1 of 7 to 3 of 7**, and moves several effects — `ames` from −0.22 to
+> **+0.86 sd** once its three equal-weight seeds come out, `dili` from −1.50 to −1.70. The four
+> endpoints that lose runs fall below five valid seeds and are pending, not withheld.
+>
+> The criterion returns **INSUFFICIENT DATA**: 3 of 7 usable, 6 needed. Mean over the three that
+> are usable is **−0.75 sd**, positive on 1 of 3 — recorded for diagnosis, not as a verdict.
+>
+> Source: `scripts/fusion_verdict.py` over `results/ablation_fusion_all_scratch.parquet`
+> (40 runs, 8 endpoints) against `results/ablation.parquet` (`model=dnn`).
 
 ### The stopping condition for the fusion track, fixed before fusion_all landed
 

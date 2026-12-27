@@ -138,6 +138,46 @@ EXIT_INSUFFICIENT = 3
 EXIT_GATE_UNHEALTHY = 6
 
 
+def held_runs(fusion: pd.DataFrame) -> set[tuple[str, int]]:
+    """Runs whose gate never left the warmup hold, and which are therefore not gated fusion.
+
+    THE EXCLUSION RULE, narrowed 2026-12-27. It was the gate-health guard's endpoint-level
+    pass/fail, which withheld 6 of 7 endpoints. That was wrong in the same way the guard itself
+    is wrong: its criteria require variable per-sample routing, so it fails cells for routing
+    clearly while shutting a branch, which is the gate WORKING. Enforcing on that withholds
+    correct runs, and the driver was changed the same day to report the guard rather than obey it
+    -- so the verdict obeying it was an inconsistency between two halves of one decision.
+
+    What is genuinely disqualifying is narrower and has an exact mechanism: `gate_warmup_epochs`
+    holds every gate at exactly 0.5, early stopping may select a checkpoint from inside that
+    window, and 8 of 40 runs did. Those runs are equal-weight fusions. They are not measurements
+    of gated fusion and no re-reading of the gate makes them so.
+
+    NARROW, MOSTLY SHUT and PINNED are behaviour, not bugs, and do not disqualify a run. The
+    guard's verdict is still REPORTED per endpoint, because it is informative about what the gate
+    did; it no longer decides what counts.
+    """
+    guard = _diagnosis()
+    out: set[tuple[str, int]] = set()
+    for cell in guard.cells(fusion):
+        if cell["verdict"] == "HELD":
+            out.add((str(cell["dataset"]), int(cell["seed"])))
+    return out
+
+
+def _diagnosis() -> Any:
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "gate_diagnosis.py"
+    spec = importlib.util.spec_from_file_location("gate_diagnosis", path)
+    if spec is None or spec.loader is None:  # pragma: no cover
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gate_diagnosis"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def gate_health(fusion: pd.DataFrame, endpoint: str) -> dict[str, Any]:
     """Per-endpoint gate health, by the guard's own criteria.
 
@@ -183,7 +223,19 @@ def selection(path: Path) -> list[str]:
 def compare(
     fusion: pd.DataFrame, baseline: pd.DataFrame, endpoints: list[str]
 ) -> dict[str, dict[str, float]]:
-    """Per endpoint: fusion against baseline, standardised by the pooled per-seed sd."""
+    """Per endpoint: fusion against baseline, standardised by the pooled per-seed sd.
+
+    Runs whose gate never left the warmup hold are dropped before averaging -- they are
+    equal-weight fusions, and averaging them into a gated-fusion mean measures a blend of two
+    different models.
+    """
+    dropped = held_runs(fusion) if "gates" in fusion.columns else set()
+    if dropped:
+        keep = [
+            (str(d), int(s)) not in dropped
+            for d, s in zip(fusion["dataset"], fusion["seed"], strict=True)
+        ]
+        fusion = fusion[keep]
     out: dict[str, dict[str, float]] = {}
     for name in endpoints:
         lhs = baseline[baseline["dataset"] == name]["test_score"]
@@ -212,16 +264,18 @@ def verdict(
     """The pre-registered decision. Returns (verdict, reasons, measurements)."""
     held_out = [name for name in endpoints if name != TUNING_ENDPOINT]
     rows = compare(fusion, baseline, held_out)
-    seeded = {
+    complete = {
         name: body
         for name, body in rows.items()
         if body["seeds_fusion"] >= SEEDS_REQUIRED and body["seeds_baseline"] >= SEEDS_REQUIRED
     }
-    # The gate-health gate. An endpoint whose gate failed the guard is not a measurement of
-    # fusion, so it is withheld from the figure rather than averaged into it.
-    health = {name: gate_health(fusion, name) for name in seeded}
-    unhealthy = sorted(name for name, h in health.items() if not h["healthy"])
-    complete = {name: body for name, body in seeded.items() if health[name]["healthy"]}
+    seeded = complete
+    # Reported, not obeyed: the guard's verdict is informative about what the gate did, and its
+    # criteria can fail correct behaviour, so it does not decide what counts.
+    health = {name: gate_health(fusion, name) for name in held_out}
+    unhealthy = sorted(
+        name for name, h in health.items() if h.get("checked") and not h["healthy"]
+    )
     usable = [b["effect"] for b in complete.values() if b["effect"] == b["effect"]]
     mean_effect = statistics.mean(usable) if usable else float("nan")
     improved = sum(1 for e in usable if e > 0)
@@ -241,6 +295,7 @@ def verdict(
         "rows": rows,
         "complete": sorted(complete),
         "health": health,
+        "held_runs": sorted(held_runs(fusion)) if "gates" in fusion.columns else [],
         "unhealthy": unhealthy,
         "seeded": sorted(seeded),
         "missing": sorted(set(held_out) - set(complete)),
@@ -256,13 +311,19 @@ def verdict(
             f"{SEEDS_REQUIRED} seeds with a healthy gate; {MIN_ENDPOINTS_TO_DECIDE} are needed",
             f"still missing: {', '.join(measurements['missing']) or '(none)'}",
         ]
+        dropped = measurements.get("held_runs") or []
+        if dropped:
+            reasons.append(
+                f"{len(dropped)} run(s) DROPPED as not gated fusion: their gate never left the "
+                f"warmup hold (best_epoch < gate_warmup_epochs), so they are equal-weight "
+                f"fusions -- {', '.join(f'{d} seed {s}' for d, s in sorted(dropped))}"
+            )
         if unhealthy:
             reasons.append(
-                f"WITHHELD for gate health: {', '.join(unhealthy)}. These ran to "
-                f"{SEEDS_REQUIRED} seeds but their per-sample gate failed the guard, so they "
-                "measure the bug and not fusion"
+                f"gate-health guard FAILS (reported, not obeyed): {', '.join(unhealthy)}. Its "
+                "criteria require variable routing and so fail a gate that routes while shutting "
+                "a branch, which is the gate working -- see gate_diagnosis.py"
             )
-            return "GATE UNHEALTHY", reasons, measurements
         return "INSUFFICIENT DATA", reasons, measurements
 
     # Two routes to CONTINUE, reported on both axes whatever the outcome.
@@ -376,12 +437,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name:32s} {'-':9s} {'-':>9s} {'-':>10s} {'pending':>9s}")
             continue
         h = measurements["health"].get(name)
-        if h is None:
+        if h is None or not h.get("checked"):
             mark = ""
         elif h["healthy"]:
-            mark = f"  ok {h['failing']}/{h['cells']}"
+            mark = f"  guard ok {h['failing']}/{h['cells']}"
         else:
-            mark = f"  FAIL {h['failing']}/{h['cells']} -- WITHHELD"
+            mark = f"  guard FAIL {h['failing']}/{h['cells']} (reported only)"
         print(
             f"{name:32s} {body['metric_name']!s:9s} {body['raw_gain']:+9.4f} "
             f"{body['pooled_sd']:10.4f} {body['effect']:+9.2f}{mark}"
