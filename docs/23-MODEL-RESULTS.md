@@ -1154,6 +1154,45 @@ for equal-weight and −0.25 sd for gated, which reads as the gate costing accur
 > and that claim is withdrawn. Source: `scripts/branch_dominance.py`, which now prints the
 > confound in place of the conclusion.
 
+### The fix: selection does not begin until the gate is released
+
+`src/admet/training/selection.py`. Early stopping and checkpointing were free to select a
+checkpoint from inside the `gate_warmup_epochs` window, where every gate is pinned at exactly 0.5
+by construction. `WarmupAwareModelCheckpoint` saves nothing until the hold ends, and
+`WarmupAwareEarlyStopping` starts counting patience when the gate is released rather than when
+training starts.
+
+**No free parameter.** There is no threshold to pick and nothing to tune toward a result — the hold
+length already exists in the model config, and selection simply waits for it. That is what
+distinguishes this from three rounds of gate hyperparameter work.
+
+Three things it had to get right, each with a test, because the last three enforcement fixes in
+this project were themselves broken in the act of enforcing a rule (CLAUDE.md §7c):
+
+- **Blocks what it must block** — nothing is selected at epochs 0–4 under a 5-epoch hold
+  (`test_nothing_is_selected_from_inside_the_hold`).
+- **Passes what it must pass** — selection resumes the moment the hold ends. A guard stuck on
+  "block" would save no checkpoint at all, report `best_epoch -1` everywhere, and still pass every
+  must-block test (`test_selection_resumes_the_moment_the_hold_ends`).
+- **Changes nothing without a gate** — `gate_warmup_epochs == 0` for every non-fusion
+  configuration, where these are the Lightning originals, so the 22-endpoint DNN, GNN and LSTM
+  baselines are untouched (`test_with_no_hold_they_are_the_lightning_originals`).
+
+Both Lightning hooks are guarded, not one: `ModelCheckpoint` saves from either depending on
+configuration, and guarding one would have reintroduced the bug at half strength
+(`test_both_hooks_are_guarded_not_only_one`).
+
+> **Verified end to end before the re-run, on the cheapest affected run.** `dili` seed 4 — the run
+> whose gate read exactly 0.5 on all four branches — now selects **epoch 7** instead of epoch 2,
+> and its gate routes: `gnn` spans 0.000–0.928, `descriptors` spans 0.502–0.896. A single run is
+> not a result and its score is not quoted here; what it establishes is that the wiring reaches
+> the thing it was supposed to reach.
+>
+> Source: `admet train model --model fusion_all --dataset dili --seeds 4` into a scratch record,
+> `best_epoch` and `gates` columns; the guard itself is `ml/src/admet/training/selection.py` and
+> its behaviour is pinned by `test_nothing_is_selected_from_inside_the_hold` and
+> `test_selection_resumes_the_moment_the_hold_ends`.
+
 ### THIS IS THE LAST ROUND -- declared 2026-12-27, before the re-run started
 
 Committed before a single re-run was launched, so it cannot be adjusted against what comes back.

@@ -182,5 +182,8 @@ def test_a_folds_artefacts_are_named_so_they_cannot_be_mistaken_for_a_scored_run
     """
     source = Path(loop_module.__file__).read_text(encoding="utf-8")
     assert 'suffix = "" if cv_fold is None else f"-cv{cv_folds}f{cv_fold}"' in source
-    assert 'filename=f"{dataset}-seed{seed}{suffix}-{{epoch:03d}}"' in source
+    # The pattern moved into a kwargs dict on 2026-12-27, when checkpointing gained the
+    # warmup-hold guard; the filename itself is unchanged, so this asserts the pattern rather
+    # than the line that carried it.
+    assert '"filename": f"{dataset}-seed{seed}{suffix}-{{epoch:03d}}"' in source
     assert 'run_id = f"{dataset}-{model_name}-{regime}-seed{seed}{suffix}-' in source

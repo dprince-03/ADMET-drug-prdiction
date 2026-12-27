@@ -176,6 +176,11 @@ def train_one(
     from admet.data.datamodule import AdmetDataModule
     from admet.featurisers.graph import edge_feature_dim, node_feature_dim
     from admet.models.lit_module import AdmetLitModule
+    from admet.training.selection import (
+        WarmupAwareEarlyStopping,
+        WarmupAwareModelCheckpoint,
+        warmup_epochs_of,
+    )
 
     trainer_cfg = dict(trainer_config or {})
     model_cfg = dict(model_config or {})
@@ -261,15 +266,31 @@ def train_one(
     # A refit on a selected epoch count must run exactly that many epochs. Early stopping
     # would re-decide the thing cross-validation was run to decide, on the single noisy
     # validation fold whose instability motivated the cross-validation.
+    #
+    # SELECTION DOES NOT BEGIN UNTIL THE GATE WARMUP HOLD IS OVER. `gate_warmup_epochs` pins every
+    # gate at exactly 0.5, so a checkpoint chosen from inside that window is an equal-weight
+    # fusion, not gated fusion -- 8 of 40 fusion_all runs were exactly that, and the HELD set and
+    # the `best_epoch < warmup` set were identical. Zero for every configuration without a gate,
+    # where these behave as the Lightning originals.
+    warmup_hold = warmup_epochs_of(module)
     if trainer_cfg.get("early_stopping", True) and max_epochs is None:
-        callbacks.append(
-            EarlyStopping(
+        stopper: EarlyStopping = (
+            WarmupAwareEarlyStopping(
+                monitor=monitor,
+                mode=mode,
+                patience=int(trainer_cfg.get("patience", 20)),
+                min_delta=float(trainer_cfg.get("min_delta", 0.0)),
+                warmup_epochs=warmup_hold,
+            )
+            if warmup_hold > 0
+            else EarlyStopping(
                 monitor=monitor,
                 mode=mode,
                 patience=int(trainer_cfg.get("patience", 20)),
                 min_delta=float(trainer_cfg.get("min_delta", 0.0)),
             )
         )
+        callbacks.append(stopper)
 
     # A selection fold is tagged in the run id, the checkpoint name and the predictions
     # filename, because a fold's artefacts must never be mistaken for a scored run's.
@@ -290,18 +311,26 @@ def train_one(
 
     checkpoint: ModelCheckpoint | None = None
     if trainer_cfg.get("checkpoint", True):
-        checkpoint = ModelCheckpoint(
+        checkpoint_kwargs: dict[str, Any] = {
             # Per model config, so the six ablation configurations cannot collide with one
             # another's checkpoints -- which is what produced the `-v1` suffixes above.
-            dirpath=str(Path(checkpoint_dir) / model_name) if checkpoint_dir else None,
-            monitor=monitor,
-            mode=mode,
-            save_top_k=int(trainer_cfg.get("save_top_k", 1)),
+            "dirpath": str(Path(checkpoint_dir) / model_name) if checkpoint_dir else None,
+            "monitor": monitor,
+            "mode": mode,
+            "save_top_k": int(trainer_cfg.get("save_top_k", 1)),
             # The fold is in the filename. Without it a K-fold selection run writes K+1
             # checkpoints whose names differ only by Lightning's `-v1`, `-v2` suffixes, so
             # which file belongs to which fold is decided by write order -- and a later
             # `--resume` against that directory cannot tell the refit from a fold.
-            filename=f"{dataset}-seed{seed}{suffix}-{{epoch:03d}}",
+            "filename": f"{dataset}-seed{seed}{suffix}-{{epoch:03d}}",
+        }
+        # Nothing is saved from inside the gate warmup hold, so `best_model_path` -- which is what
+        # `best_epoch` is parsed from and what `ckpt_path="best"` reloads for the test pass --
+        # cannot name an epoch where the gate was still pinned at 0.5.
+        checkpoint = (
+            WarmupAwareModelCheckpoint(**checkpoint_kwargs, warmup_epochs=warmup_hold)
+            if warmup_hold > 0
+            else ModelCheckpoint(**checkpoint_kwargs)
         )
         callbacks.append(checkpoint)
 
