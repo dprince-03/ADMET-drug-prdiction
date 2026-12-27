@@ -211,6 +211,13 @@ MIN_ENDPOINTS_TO_JUDGE = 4
 # endpoints brings that to about 0.26 sd, so 0.5 sd is roughly two standard errors of the
 # quantity being thresholded. Declared 2026-12-27 before the sweep.
 WARMUP_MATERIAL_EFFECT = 0.5
+# The endpoint the gate was DEVELOPED on. The reparameterisation, the warmup, the entropy form and
+# every threshold in this file and in check_gate_health.py were built and probed against
+# caco2_wang across three days. On the 6-endpoint comparison it carried +1.47 sd against a +0.38 sd
+# mean; excluding it the mean falls to +0.16 sd on 3 of 5. That concentration on the development
+# endpoint is the signature of fitting to it, so from 2026-12-27 every gate aggregate is reported
+# PRIMARILY with it excluded. Including it is the sensitivity check, not the other way round.
+TUNING_ENDPOINT = "caco2_wang"
 
 
 def _signed(metric: str) -> int:
@@ -309,6 +316,35 @@ def standardised_gains(before: pd.DataFrame, after: pd.DataFrame) -> dict[str, d
             "seeds_after": float(len(rhs)),
         }
     return out
+
+
+def primary_effect(before: pd.DataFrame, after: pd.DataFrame) -> dict[str, Any]:
+    """THE figure for any gate claim: standardised, with the tuning endpoint excluded.
+
+    Two things are deliberately not in this number.
+
+    `caco2_wang` is out because the gate was built against it. An intervention measured on its own
+    development endpoint is not measured, and the 6-endpoint comparison showed exactly the
+    concentration that warns of it: +1.47 sd there against +0.16 sd across the rest.
+
+    Raw metric differences are out because the compared endpoints are scored on mae, roc-auc,
+    pr-auc and spearman, and a mean across those scales is not a quantity -- established here on
+    2026-12-27 and the reason the pre-registered CONFIRM_MIN_GAIN comparison is recorded below as
+    a matter of record rather than quoted as a result.
+    """
+    effects = standardised_gains(before, after)
+    held_out = {k: v for k, v in effects.items() if k != TUNING_ENDPOINT}
+    usable = [v["effect"] for v in held_out.values() if v["effect"] == v["effect"]]
+    improved = sum(1 for e in usable if e > 0)
+    return {
+        "excluded": TUNING_ENDPOINT if TUNING_ENDPOINT in effects else None,
+        "endpoints": sorted(held_out),
+        "effects": held_out,
+        "mean_effect": statistics.mean(usable) if usable else float("nan"),
+        "improved": improved,
+        "n": len(usable),
+        "tuning_effect": effects.get(TUNING_ENDPOINT, {}).get("effect", float("nan")),
+    }
 
 
 def warmup_verdict(
@@ -513,8 +549,14 @@ def main(argv: list[str] | None = None) -> int:
     for name, gain in sorted(measurements["gains"].items()):
         print(f"{name:28s} {gain:+9.4f}")
     print()
-    print(f"mean gain      : {measurements['mean_gain']:+.4f}  (confirm >= {CONFIRM_MIN_GAIN})")
-    print(f"improved       : {measurements['fraction_improved']:.0%}")
+    primary = primary_effect(pre, post)
+    print("PRIMARY FIGURE -- standardised, tuning endpoint excluded")
+    print(f"  excluded        : {primary['excluded']} (the endpoint the gate was built on)")
+    print(f"  endpoints       : {primary['n']}  {', '.join(primary['endpoints'])}")
+    print(f"  mean effect     : {primary['mean_effect']:+.2f} sd")
+    print(f"  improved        : {primary['improved']}/{primary['n']}")
+    print(f"  for contrast, {primary['excluded']} alone: {primary['tuning_effect']:+.2f} sd")
+    print()
     print(
         f"routing        : {measurements['total_cells'] - len(measurements['failing_cells'])}"
         f"/{measurements['total_cells']} cells  "
@@ -524,9 +566,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"cross-seed sd  : {measurements['cross_seed_sd']:.4f}  (must be < {MAX_CROSS_SEED_SD})")
     print(f"global gates   : {measurements['global_gates']}")
     print()
-    print(f"VERDICT: {outcome}")
+    print(f"VERDICT (pre-registered criterion): {outcome}")
     for reason in reasons:
         print(f"  - {reason}")
+    print()
+    print("The verdict above is recorded because it was pre-registered. Its mean gain averages")
+    print("mae, roc-auc, pr-auc and spearman differences, which is not a quantity, so that")
+    print("number is NOT quoted as a result -- not even as a near miss, which would lend it a")
+    print("credibility it does not have. The PRIMARY FIGURE at the top is the one that counts.")
     print()
     print("This is the causal test. The pre-fix 5/5, p=0.031 result is correlational: it groups")
     print("seeds by which branch won, which conditions on an outcome.")

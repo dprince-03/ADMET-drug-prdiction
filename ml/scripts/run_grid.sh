@@ -413,13 +413,55 @@ done
 wait
 echo "=== all configurations finished $(date -Is) ==="
 
+# --- the merge, and then PROOF that it happened ------------------------------------------
+# "GRID COMPLETE" used to be printed unconditionally after this block. The merge could fail and
+# the sentinel would still be written -- and the terminal-state trigger GREPS FOR THAT STRING, so
+# a failed merge would release the downstream wave over a table that had not been rebuilt. Third
+# occurrence of the class (CLAUDE.md 7b): a process ending is not evidence work happened.
 $PY_RUN -c "
 from pathlib import Path
 from admet.eval.report import merge_to
-merge_to(Path('results'), Path('results/ablation.parquet'))
-print('merged -> results/ablation.parquet')
+merge_to(Path('${RESULTS_DIR}'), Path('${RESULTS_DIR}/ablation.parquet'))
+print('merged -> ${RESULTS_DIR}/ablation.parquet')
 "
-$ADMET_RUN eval ablation --results results/ablation.parquet || true
+merge_rc=$?
+if [ "$merge_rc" -ne 0 ]; then
+  echo "MERGE FAILED rc=${merge_rc} $(date -Is): NOT writing the completion sentinel." >&2
+  echo "A downstream wave triggers on that sentinel and would start over a stale table." >&2
+  exit 12
+fi
+
+# The merge returning 0 is not the same as the table existing with rows in it.
+if ! $PY_RUN - "${RESULTS_DIR}/ablation.parquet" <<'PY'
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+path = Path(sys.argv[1])
+if not path.is_file() or path.stat().st_size == 0:
+    print(f"ARTEFACT MISSING: {path} absent or zero bytes", file=sys.stderr)
+    raise SystemExit(1)
+frame = pd.read_parquet(path)
+if frame.empty:
+    print(f"ARTEFACT TRIVIAL: {path} has no rows", file=sys.stderr)
+    raise SystemExit(1)
+print(
+    f"verified {path}: {len(frame)} rows, "
+    f"{frame['dataset'].nunique()} endpoints, {frame['model'].nunique()} configurations"
+)
+PY
+then
+  echo "MERGE PRODUCED NOTHING USABLE $(date -Is): NOT writing the completion sentinel." >&2
+  exit 12
+fi
+
+# A reporting step, not a load-bearing one -- but its failure is REPORTED rather than swallowed
+# by `|| true`, which is how a broken command stays broken for weeks.
+if ! $ADMET_RUN eval ablation --results "${RESULTS_DIR}/ablation.parquet"; then
+  echo "WARNING $(date -Is): 'eval ablation' failed. The merged table is fine; the summary"
+  echo "it prints is not. This is reported rather than swallowed."
+fi
 echo "=== GRID COMPLETE $(date -Is) ==="
 
 if [ "$THEN_FEASIBILITY" -eq 1 ]; then
@@ -431,5 +473,16 @@ if [ "$THEN_FEASIBILITY" -eq 1 ]; then
       --reactions ../data/uspto/reactions.parquet \
       --out-dir artifacts/feasibility --seed 0 \
       >> "${LOGS}/feasibility_train.log" 2>&1
-  echo "[$(date -Is)] FEASIBILITY DONE rc=$? -> ${LOGS}/feasibility_train.log"
+  feas_rc=$?
+  # rc=0 from a trainer that wrote no checkpoint is the `applicability {}` shape: a call that
+  # returned, an artefact that does not exist. Check the artefact.
+  if [ "$feas_rc" -eq 0 ] \
+     && [ -n "$(find artifacts/feasibility/checkpoints -name '*.ckpt' -size +1k 2>/dev/null)" ] \
+     && [ -s artifacts/feasibility/retro_card.json ]; then
+    echo "[$(date -Is)] FEASIBILITY DONE rc=0, checkpoint and card verified on disk"
+  else
+    echo "[$(date -Is)] FEASIBILITY FAILED rc=${feas_rc}: no non-trivial checkpoint or no card" >&2
+    echo "  see ${LOGS}/feasibility_train.log" >&2
+    exit 13
+  fi
 fi

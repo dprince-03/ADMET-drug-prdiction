@@ -460,3 +460,48 @@ def test_the_standardised_correction_has_no_determinable_direction() -> None:
     assert abs(fires_standardised - outcome.CONFIRM_MIN_GAIN) < 0.002, (
         "a near tie under uniform gain; a confident direction should not be read from it"
     )
+
+
+def test_the_tuning_endpoint_is_excluded_from_the_primary_figure() -> None:
+    """The gate was built, probed and calibrated against caco2_wang over three days, then
+    returned +1.47 sd there against +0.16 sd across the five endpoints it was not built against.
+
+    A nine-fold concentration on the development endpoint is the signature of fitting to it, and
+    excluding it is what makes the remaining number a measurement rather than a restatement of the
+    tuning. So the primary figure holds it out; including it is the sensitivity check.
+    """
+    assert outcome.TUNING_ENDPOINT == "caco2_wang"
+
+    before = _arm(
+        {
+            "caco2_wang": [0.40, 0.41, 0.42, 0.43, 0.44],
+            "ames": [0.80, 0.81, 0.82, 0.83, 0.84],
+            "bbb_martins": [0.84, 0.85, 0.86, 0.87, 0.88],
+        }
+    )
+    # A large move on the tuning endpoint only; the other two are flat.
+    after = _arm(
+        {
+            "caco2_wang": [0.30, 0.31, 0.32, 0.33, 0.34],
+            "ames": [0.80, 0.81, 0.82, 0.83, 0.84],
+            "bbb_martins": [0.84, 0.85, 0.86, 0.87, 0.88],
+        }
+    )
+    primary = outcome.primary_effect(before, after)
+
+    assert primary["excluded"] == "caco2_wang"
+    assert primary["endpoints"] == ["ames", "bbb_martins"]
+    assert primary["n"] == 2
+    # The held-out endpoints did not move, so the primary figure must not.
+    assert primary["mean_effect"] == pytest.approx(0.0, abs=1e-9)
+    # While the tuning endpoint moved a great deal. Reported, for contrast, never averaged in.
+    assert primary["tuning_effect"] > 2.0
+
+
+def test_the_primary_figure_survives_the_tuning_endpoint_being_absent() -> None:
+    """Not every comparison includes caco2_wang -- the 8-endpoint sweep's other configurations
+    will not always. Excluding a name that is not there must be a no-op, not a crash."""
+    scores = {"ames": [0.80, 0.81, 0.82, 0.83, 0.84]}
+    primary = outcome.primary_effect(_arm(scores), _arm(scores))
+    assert primary["excluded"] is None
+    assert primary["endpoints"] == ["ames"]

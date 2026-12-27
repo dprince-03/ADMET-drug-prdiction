@@ -964,6 +964,53 @@ If the sweeps establish that fusion is worth keeping, this entry is reopened and
 `prewarmup` arm is the first thing queued. If they do not, this entry stands as written and the
 warmup is retired alongside the gate.
 
+### The verdict: the gate shows no benefit that generalises off its tuning endpoint
+
+Measured 2026-12-27 on all six endpoints the pre-registered criterion required, from
+`results/ablation_gnn_lstm_pregate.parquet` against `results/ablation_gnn_lstm_scratch.parquet`,
+5 seeds each. Effects are standardised by each endpoint's own pooled per-seed sd, because these
+six are scored on three different scales
+(`test_the_effect_is_standardised_so_endpoint_scales_do_not_dominate`).
+
+| endpoint | metric | effect |
+|---|---|---:|
+| **`caco2_wang`** | mae | **+1.47 sd** |
+| `clearance_hepatocyte_az` | spearman | +0.79 |
+| `clearance_microsome_az` | spearman | +0.79 |
+| `ames` | roc-auc | +0.33 |
+| `bioavailability_ma` | roc-auc | −0.48 |
+| `bbb_martins` | roc-auc | −0.62 |
+
+**Primary figure: +0.16 sd across the five held-out endpoints, improved on 3 of 5.**
+
+`caco2_wang` is excluded, and its exclusion is the finding rather than a caveat on it. The gate's
+reparameterisation, its warmup, the batch-mean entropy form, and every threshold in both
+`ml/scripts/analyse_gate_outcome.py` and `ml/scripts/check_gate_health.py` were built, probed and
+calibrated against `caco2_wang` over three days. It is the development endpoint. It then returns
+**+1.47 sd against +0.16 sd everywhere else** — a nine-fold concentration on the one endpoint the
+intervention was fitted to, with two of the five held-out endpoints actively worse.
+
+That pattern is the signature of fitting to a development set, and it is what the hold-out exists
+to detect. An intervention measured on its own tuning endpoint is not measured.
+
+So the honest statement is: **the gate shows no benefit that generalises off its tuning endpoint.**
+Not "the gate works, with a caveat". Not "ambiguous, narrowly". The five endpoints the gate was not
+built against move +0.16 sd, which is a third of the threshold this project calls material for a
+standardised effect, with the direction split 3–2.
+
+**Reporting policy, in force from 2026-12-27.** Every gate aggregate in this project reports the
+tuning endpoint **excluded** as the primary figure; including it is the sensitivity check, not the
+headline. `TUNING_ENDPOINT` is a named constant and the primary figure is computed with it removed
+(`test_the_tuning_endpoint_is_excluded_from_the_primary_figure`).
+
+**On the pre-registered criterion.** It returned `AMBIGUOUS`, and that is recorded because it was
+pre-registered. Its mean-gain comparison is deliberately **not quoted here, not even as a near
+miss**: that mean averages MAE, AUROC, PR-AUC and Spearman differences, which was established on
+2026-12-25 not to be a quantity at all. A number that is not a quantity cannot narrowly miss a
+threshold, and presenting it as having done so would lend it a credibility it has not earned. The
+criterion's structural findings — the routing cells, the cross-seed sd — stand; its scalar does
+not.
+
 ### What the gnn_lstm sweep can and cannot answer
 
 Declared before the 22-endpoint sweep was launched on 2026-12-27, because the earlier framing of it
@@ -989,6 +1036,54 @@ failure recorded rather than the threshold moved. The reason for leaving it is i
 [the criterion flaw noted below](#the-global-gate-criterion-is-probably-mis-specified); the reason
 for not moving it now is that a threshold adjusted after seeing the number it rejected is not a
 threshold.
+
+### The stopping condition for the fusion track, fixed before fusion_all landed
+
+Pre-registered 2026-12-27 in `ml/scripts/fusion_verdict.py`, written while `fusion_all` had zero
+rows — the sweep had just started on `dili`. Nothing in it was chosen against a number.
+
+`fusion_all` is the only configuration carrying the descriptor/DNN branch, so it is the only one
+that can test whether fusion beats the baseline. The project's conclusion rests on it.
+
+**Primary figure:** the mean standardised effect of `fusion_all` against `dnn` across the
+pre-registered 8 endpoints with `caco2_wang` held out, leaving 7.
+
+| | |
+|---|---|
+| **effect ≥ +0.5 sd** | **FUSION PAYS.** Continue; run the 22-endpoint benchmark table for `fusion_all` |
+| **effect < +0.5 sd** | **FUSION DOES NOT PAY.** Written up as a negative result per CLAUDE.md §4 — not buried — `ml/` is declared done, and the work moves to the serving layer |
+
+> **The awkward band resolves to STOP, and fixing that now is the entire point.** A small positive
+> effect — say +0.2 sd, direction right, magnitude immaterial — is the most tempting outcome
+> available, because it always supports "one more configuration". It is pre-registered as a stop
+> (`test_the_tempting_band_resolves_to_stop`).
+>
+> If fusion needed three days of gate reparameterisation, a warmup, two retired metrics and a
+> hand-tuned learning-rate group to arrive at a fifth of a seed-width over a model that is a
+> fingerprint and two dense layers, the honest write-up is that it did not pay.
+>
+> Source: thresholds pinned by `test_the_thresholds_are_the_ones_pre_registered`; `STOP` is
+> reachable by `test_no_gain_says_stop_and_declare_ml_done` and `test_a_loss_says_stop`.
+
+**0.5 sd is adopted, not invented.** It is the materiality bar already in force here for a
+standardised effect, carried over unchanged from the warmup criterion — which is precisely the kind
+of number that otherwise gets tuned to whatever arrives.
+
+**What would make a DOES NOT PAY verdict wrong**, stated in advance rather than discovered as an
+objection afterwards:
+
+- `fusion_all` not having trained properly — a collapsed gate, a dead branch, a config error. Gate
+  health is checked separately, and a stop verdict over a broken run is a statement about the bug,
+  not about fusion.
+- 7 endpoints is a small sample. A true +0.5 sd effect is detected here with *moderate* power. The
+  verdict means "no effect large enough to matter was found on these 7", not "no effect exists".
+- The baseline is this project's own `dnn`, not a published figure. Deliberate — it is the control
+  built per CLAUDE.md §3 under the identical protocol — but it answers "does fusion beat our
+  baseline", not "does fusion beat the field".
+
+A record that does not exist is **not** a stop: before the sweep writes anything the criterion
+returns `INSUFFICIENT DATA`, because "no file" must never read as "no gain"
+(`test_a_missing_fusion_record_is_insufficient_not_a_stop`).
 
 ### The global-gate criterion is probably mis-specified
 

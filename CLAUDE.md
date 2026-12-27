@@ -174,6 +174,39 @@ unit-tested in the ordinary way:
 
 Until all three exist, the script is not done, whatever it does when run by hand.
 
+## 7b. A process terminating is not evidence that work happened
+
+Three occurrences, and the third was found only because a progress file happened to be watched:
+
+| what | reported | actually did |
+|---|---|---|
+| `python -m admet.cli <anything>` | exit 0 | nothing; there was no `__main__` guard |
+| `eval applicability` | exit 0, file written | wrote `{}` — two bytes, zero thresholds, and the service believed it had them |
+| `run_grid.sh` | `CONFIG DONE`, then `GRID COMPLETE` | 16 consecutive `rc=127`s — `uv` was not on the PATH, so **not one endpoint ran** |
+
+The third is the worst because the sentinel it wrote is load-bearing: a downstream wave triggers on
+`GRID COMPLETE`, so a sweep that ran nothing would have released a wave over zero results.
+
+**The rule.** Anything that reports completion verifies the *artefact* it was supposed to produce —
+that it exists, and that it is non-trivial. Not that the call returned. Not that the exit status
+was 0. Concretely:
+
+- **A zero-byte file counts as missing**, and so does a structurally empty one: `{}`, a parquet
+  with no rows, a figure of 0 bytes. matplotlib and pandas both create the file before writing it.
+  `training/artefacts.py` exists for this and is the place to add to.
+- **`|| true` is banned on anything load-bearing.** It converts a broken command into a silent
+  one. Report the failure, then decide whether to continue — the decision is fine, the silence is
+  not.
+- **A completion sentinel is written only after the artefact is verified**, never before and never
+  unconditionally. If the verification fails, the sentinel is *not* written and the exit status is
+  non-zero, so whatever waits on it keeps waiting rather than proceeding over nothing.
+- **"All of N failed" is a distinct outcome from "N finished."** A batch whose every item errored
+  has not completed; it has failed in a way that usually means the environment is wrong, and
+  repeating it for the remaining configurations only repeats the fault.
+
+The question to ask of any runner is: **if the thing it calls were deleted, would this still print
+success?** For all three above, the answer was yes.
+
 **And a trigger waits for a terminal state, never for success.** "All 22 present" is not the
 condition; "all 22 present, or the upstream job has stopped" is. Anything downstream of a
 success-only condition silently never runs on the day the upstream job fails — which is the day it
@@ -242,6 +275,8 @@ The backend never loads a model and never installs Python. It calls `ml/serve` o
    is non-empty — see §7. A passing unit test does not establish that anything calls it.
 3a. If it gates, queues or decides: a `--check-only` mode, every path an argument, and a
    subprocess test covering the upstream-failed branch — see §7a.
+3b. If it reports completion: the artefact is verified to exist and be non-trivial before the
+   sentinel is written, and "all of N failed" is distinguished from "N finished" — see §7b.
 4. `ruff check` and `mypy` clean
 5. Config entry added if it introduces a tunable
 6. Docs updated if it changes an interface or a documented decision, with each behavioural claim
