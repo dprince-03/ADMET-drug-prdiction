@@ -1218,6 +1218,55 @@ configuration, and guarding one would have reintroduced the bug at half strength
 > its behaviour is pinned by `test_nothing_is_selected_from_inside_the_hold` and
 > `test_selection_resumes_the_moment_the_hold_ends`.
 
+### Comparison A investigated: our fine-tuning protocol against the paper's
+
+Our `minimol` loses to published MiniMol on 12 of 22 with identical stage-1 weights and identical
+splits, which localises the gap to the fine-tuning protocol. Unlike the gate, this has an external
+reference: the paper states a protocol. **Desk work first — the table below was produced before any
+re-run, and no re-run has been started.**
+
+| item | ours | MiniMol paper | diverges? |
+|---|---|---|---|
+| **Ensembling** | **single model per seed** | **5-fold CV ensemble**, §4.2 verbatim: "we first build an ensemble by training a distinct model on each fold in 5-fold cross-validation" | **YES — the largest** |
+| **Hyperparameter search** | **one fixed config** | **~18 configurations swept**, best chosen on mean validation metric | **YES** |
+| **Head capacity** | hidden 256 → `head_hidden` 128 | hidden swept {512, 1024, 2048}, layers {3, 4}, skip connection and normalisation swept [App. A.2] | **YES — ours is 2–8× narrower** |
+| Epoch budget | `max_epochs: 300`, early stopping patience 30 | 25 epochs, best epoch picked afterwards by validation loss | YES |
+| LR and schedule | fixed 1e-3, `ReduceLROnPlateau` patience 10 | swept {1e-3 … 5e-5}, warmup {0, 5}, schedule {constant, linear, cosine} | YES |
+| Selection criterion | the endpoint's **own validation metric** | validation **loss** (§4.2, and App. A.4 "save best model based on val loss") | YES |
+| **Backbone frozen** | **frozen — head over cached embeddings** | **frozen** — §3.4 extracts fingerprints once, "only the downstream MLP is trainable" | **NO — matches** |
+| Seeds / repeats | 5 seeds | "error bars reported from five trials" (§4.2) | no |
+| Optimiser, weight decay | wd 1e-5 | **not stated** for downstream (Adam/3e-4 is the *pre-training* setting) | unknown |
+| Batch size | 64 | **not stated** | unknown |
+| Readout / pooling | whatever the `minimol` package emitted into our 512-d cache — **not verified from here** | max pooling for the Table 2 headline; sum for the Table 4 backbone comparison | **unverified** |
+
+Source for our column: `configs/model/minimol.yaml`, `configs/trainer/default.yaml`,
+`models/minimol_branch.py`. Source for theirs: arXiv:2404.14986v1 §3.4, §4.2 and Appendix A.2–A.4,
+read 2026-12-27. Items marked [App. A.2] come from a **summary** of appendix text that could not be
+retrieved verbatim and are flagged as needing a direct check; §3.4 and §4.2 were read verbatim.
+
+**The headline: they report a 5-fold ensemble and we report a single model.** That is not a tuning
+difference, it is a different unit of comparison — an ensemble of five beats its own members almost
+always, and on the small TDC endpoints by a wide margin. Together with an 18-config sweep and a head
+2–8× wider, **all three divergences raise *their* number without making *our* model worse.** The
+12-of-22 gap is therefore substantially a protocol gap, and "our fine-tuning underperforms theirs"
+is the wrong way to say it. The right way is: **we have been comparing a single untuned model
+against a tuned ensemble.**
+
+> **What this does NOT touch: the DNN-beats-everything finding.** Every branch and every fusion
+> configuration in this project shares the single-model, fixed-config, same-trainer protocol, so the
+> *internal* comparison is like-for-like and holds either way. What the protocol gap affects is our
+> **absolute** numbers and **comparison C's field position** — both of which are stated against
+> external references, and both of which should be read as "a single untuned model scores X" rather
+> than as this project's ceiling.
+
+**Next step, bounded as agreed:** the clear divergence is ensembling, and it is the one worth fixing
+because it is a protocol mismatch rather than a hyperparameter preference. `--cv-folds K` already
+featurises K folds per seed and **nothing consumes them** (CLAUDE.md §7, row 1 — the original
+instance of the dead-code pattern), so the ensemble path is half-built already. Fixing it means
+wiring the fold consumer, then re-running `minimol`'s 22. That is a real piece of work and it has not
+been started. If, with ensembling matched, the gap stands, it is recorded as unexplained and the
+investigation stops there — no open-ended search.
+
 ### The nondeterminism is the GNN branch, and the DNN reproduces bit-exactly
 
 Three configurations, one endpoint (`dili`), one seed, run twice each — chosen because they differ
@@ -1230,14 +1279,61 @@ the magnitude. Three endpoints of the same configuration would only have done th
 | `minimol` | 0.924783 | 0.924783 | **0.000000** | frozen embeddings | 0 / 0 |
 | `fusion_all` | 0.810000 | 0.846522 | **0.036522** | **trains a GINE branch** | 5 / 5 |
 
-**The hypothesis is confirmed.** Two configurations reproduce bit-exactly; the one that trains a
-graph network moves by **78% of its own cross-seed sd** (0.0468 on `dili`) — and at the *same*
-selected epoch, so this is the training diverging, not model selection wobbling.
+> **THE INFERENCE ABOVE WAS INVALID, and the fourth row below is what rescued it.** As first
+> written, this probe was said to isolate the GNN branch. It could not. `fusion_all` differs from
+> the other two in **two** ways at once — it trains a GINE branch *and* it has a gated multi-branch
+> trunk — so the probe could not say which mattered. Worse, `minimol` was described as a graph
+> configuration under test; **it is not one at training time at all.** Our `minimol` is a head over
+> *cached* embeddings (`models/minimol_branch.py`: "a head over cached foundation-model
+> embeddings"), so the GINE never runs and its stability says nothing about scatter. The first
+> probe had two configurations differing in nothing relevant and one differing in two things. The
+> conclusion was right by luck, not by design.
 
-> That the other two are *exactly* zero is the load-bearing part. It says the rest of the pipeline
-> is deterministic — seeding works, data order is fixed, the dense and frozen-embedding paths are
-> reproducible — which is what isolates the GNN branch rather than merely implicating it. A probe
-> where everything moved a little would have shown nothing.
+**The decisive cell, added after the above was committed.** Standalone `gnn` trains a real GINE
+(`GINEConv`, `global_mean_pool`, `global_max_pool`) with no fusion trunk and no gate:
+
+| configuration | run A | run B | delta | message passing at train time? |
+|---|---:|---:|---:|---|
+| `dnn` | 0.856522 | 0.856522 | **0.000000** | no |
+| `minimol` | 0.924783 | 0.924783 | **0.000000** | **no** — cached embeddings |
+| `gnn` | 0.930870 | 0.908913 | **0.021957** | **yes** |
+| `fusion_all` | 0.810000 | 0.846522 | **0.036522** | **yes** |
+
+**Now the separation is clean on one variable**, and the attribution is earned rather than assumed:
+every configuration that runs message passing during training varies, and every configuration that
+does not reproduces bit-exactly. The fusion trunk is *not* required — standalone `gnn` varies on its
+own. `fusion_all` moving more than `gnn` (0.037 vs 0.022) hints the trunk amplifies it, on one pair
+each, which is not enough to claim.
+
+> Source: `ml/results/nondeterminism_probe.parquet`, 8 runs, `dili` seed 4, 2026-12-27.
+
+#### This violates R-1, and R-1's test passes because it runs on the CPU
+
+[`docs/09-EXPERIMENT-PROTOCOL.md`](09-EXPERIMENT-PROTOCOL.md) states **R-1: "Two runs of the same
+config and seed produce identical metrics, within floating-point tolerance"**, and `NFR-1` in
+[02-SRS](02-SRS.md) repeats it. A delta of 0.0220 on a ROC-AUC is not floating-point tolerance.
+**R-1 is violated for every configuration that trains a graph.**
+
+Its test, `test_same_config_and_seed_gives_identical_metrics`, asserts *exact* equality and passes.
+It passes because `TINY_TRAINER` sets **`"accelerator": "cpu"`** and `"precision": "32-true"`:
+CPU scatter-add is deterministic, so the non-deterministic kernel never executes. The test's own
+`TINY_MODEL` is `branches: ["gnn"]` — it does exercise the graph path — but **on the one device
+where the failure cannot occur**, while every real run is on GPU.
+
+This is the §7 pattern with a new face. The earlier instances were code nothing called; this is a
+test that calls the right code on the wrong device, and no amount of reading it would have shown
+that. It took two runs on the GPU. The honest statement of its status is that **R-1 was never
+tested where it matters**, and is false there.
+
+> Two corrections to what was committed with the first probe, both mine:
+>
+> - *"`torch.use_deterministic_algorithms` remains un-enabled"* — **wrong.** `seeding.py:48` calls
+>   `torch.use_deterministic_algorithms(True, warn_only=True)`. It is enabled; `warn_only` is
+>   exactly what lets the non-deterministic scatter kernels run instead of raising. The fix is not
+>   to enable it but to stop excusing it, which costs either throughput or the GNN's trainability.
+> - `configs/trainer/default.yaml` asserted that "R-1's check is run-to-run equality of the
+>   reported metric, **which survives a non-deterministic scatter**". The measurement falsifies
+>   that sentence. It is corrected in place.
 >
 > Even `epochs_run` matched exactly in every pair (43 / 31 / 36), so the runs were identical in
 > length as well as in selected epoch; only `fusion_all`'s score moved.
@@ -1293,6 +1389,18 @@ leaderboard's best.
 >
 > Source: `scripts/benchmark_table.py` over `ml/results/` against
 > `ml/configs/minimol_table2.yaml`; counts pinned by `test_the_real_table_regenerates_over_all_22`.
+
+> **OPEN ITEM — TDC issue #394, status unverified from here.** The project owner's record is that a
+> quantified comment was posted to TDC issue #394 on 2026-12-25 carrying a retrieval stamp. **A
+> search of this repository finds no trace of it** — no issue draft, no posted-comment record, no
+> reference in any doc or script; the only "394" matches are a coincidental table value in
+> `_generated/wave1_head_to_head.md` and an unrelated plugin script. That is evidence about *this
+> repository*, not about the issue: a comment posted directly on GitHub would leave nothing here.
+>
+> Recorded as **unverified from here, resolved neither way.** The owner is checking the issue
+> directly. Nothing has been posted to any external tracker from this session, and the
+> reproducibility argument that belongs in such a comment is written into
+> `scripts/audit_leaderboard_pages.py` so the text exists whether or not the comment does.
 
 **No reference figure comes from a live TDC page.** All three reference columns are read from
 `configs/minimol_table2.yaml`, transcribed from the paper and re-checked field by field against the

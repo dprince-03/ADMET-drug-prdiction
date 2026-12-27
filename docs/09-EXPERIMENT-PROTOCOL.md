@@ -181,7 +181,7 @@ collates in about twenty seconds. Run it before launching anything that costs GP
 
 | # | Requirement |
 |---|---|
-| R-1 | Two runs of the same config and seed produce identical metrics, within floating-point tolerance |
+| R-1 | Two runs of the same config and seed produce identical metrics, within floating-point tolerance. **VIOLATED on GPU for any config that trains a graph, measured 2026-12-27** -- standalone `gnn` moved 0.0220 and `fusion_all` 0.0365 on `dili` at a fixed seed, while `dnn` and `minimol` reproduced bit-exactly. The test below passes only because it runs on the CPU, where scatter-add is deterministic. See [23-MODEL-RESULTS](23-MODEL-RESULTS.md). |
 | R-2 | Every run records its git SHA; a dirty working tree is tagged `dirty` |
 | R-3 | Dependencies are pinned in a lockfile committed to the repository |
 | R-4 | The drop log is hashed and the hash recorded per run, so data changes are visible |

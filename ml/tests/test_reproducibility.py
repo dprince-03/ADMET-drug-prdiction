@@ -71,11 +71,24 @@ def _train_once(tmp_path: Path, run: int) -> float:
 @pytest.mark.slow
 @needs_data
 def test_same_config_and_seed_gives_identical_metrics(tmp_path: Path) -> None:
-    """R-1. Two runs, same seed, same config -- the reported metric must match exactly.
+    """R-1 ON THE CPU ONLY. Two runs, same seed, same config -- the metric must match exactly.
 
     Exactly, not approximately. A tolerance here would pass a pipeline that reseeds somewhere it
     should not, which is precisely the failure R-1 exists to catch: the drift is small at three
     epochs and large at three hundred.
+
+    *** WHAT THIS TEST DOES NOT COVER. ***
+    TINY_TRAINER pins `accelerator: "cpu"`, where scatter-add is deterministic. On the GPU -- which
+    is where every real run happens -- R-1 is VIOLATED for any config that trains a graph. Measured
+    2026-12-27 on `dili` at a fixed seed: standalone `gnn` returned 0.930870 then 0.908913 (delta
+    0.0220) and `fusion_all` 0.810000 then 0.846522 (0.0365), while `dnn` and `minimol`, neither of
+    which runs message passing at train time, reproduced bit-exactly. See
+    `results/nondeterminism_probe.parquet` and docs/23-MODEL-RESULTS.md.
+
+    So this test passing is NOT evidence that R-1 holds. It exercises the graph path on the one
+    device where the failure cannot occur. Do not "fix" the gap by flipping the accelerator: that
+    makes this test flaky without making anything reproducible. The fix is a deterministic scatter
+    kernel, at a cost in throughput or in the GNN's trainability.
     """
     first = _train_once(tmp_path, 1)
     second = _train_once(tmp_path, 2)
@@ -140,3 +153,24 @@ def test_deterministic_mode_sets_the_cublas_workspace() -> None:
 
     seed_everything(0, deterministic=True)
     assert os.environ.get("CUBLAS_WORKSPACE_CONFIG") == ":4096:8"
+
+
+def test_the_r1_test_is_pinned_to_the_cpu_and_says_so() -> None:
+    """A guard on the limitation above, so it cannot be lost silently.
+
+    If someone moves the R-1 test to the GPU, it starts failing for a reason unrelated to seeding
+    and the obvious repair is to add a tolerance -- which would hide the violation rather than fix
+    it. This fails first, and names what to read.
+    """
+    assert TINY_TRAINER["accelerator"] == "cpu", (
+        "the R-1 test is deliberately pinned to the CPU, where scatter-add is deterministic. On "
+        "the GPU R-1 is violated for any config that trains a graph (measured 2026-12-27: gnn "
+        "delta 0.0220, fusion_all 0.0365 on dili at a fixed seed). Moving this test to the GPU "
+        "does not establish reproducibility; it only makes the test flaky. See "
+        "docs/23-MODEL-RESULTS.md before changing this."
+    )
+    doc = test_same_config_and_seed_gives_identical_metrics.__doc__ or ""
+    assert "DOES NOT COVER" in doc, (
+        "the R-1 test's docstring must keep stating that it covers the CPU only, so a reader does "
+        "not take it as evidence that R-1 holds where the runs actually happen"
+    )
