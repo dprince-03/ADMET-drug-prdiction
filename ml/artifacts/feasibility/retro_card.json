@@ -1,0 +1,12 @@
+{
+  "task": "one-step retrosynthesis",
+  "target": "reactant SMILES (a measured reaction), never a synthesisability score",
+  "source": "USPTO-50k via retrosim",
+  "n_train": 39683,
+  "n_valid": 4926,
+  "n_test": 4998,
+  "vocab_size": 71,
+  "parameters": 24997191,
+  "epochs_run": 33,
+  "split_note": "split hashed from the product, NOT the published Liu et al. partition; top-k here is not directly comparable with published USPTO-50k numbers"
+}
