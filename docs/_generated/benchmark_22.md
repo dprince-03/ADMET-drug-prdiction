@@ -14,14 +14,28 @@ varies by endpoint -- here `dnn` on 7, `minimol` on 15 -- so a row's meaning cha
 
 | # | comparison | what it answers | result |
 |---|---|---|---|
-| **A** | our `minimol` vs **published MiniMol** | **Reproduction.** Does our fine-tuning of the same stage-1 weights match the authors'? | beats 4, ties 6, loses 12 |
+| **A** | our **single untuned model** vs their **tuned 5-fold ensemble** | **Not a reproduction** -- a declared protocol mismatch. See below. | beats 4, ties 6, loses 12 |
 | **B** | our **best config** vs **published MiniMol** | A mixture. On endpoints where our `minimol` wins it is A again; where our `dnn` wins it is our DNN against one published model. | beats 4, ties 7, loses 11 |
 | **C** | our **best config** vs **SOTA Jan-2024** | Closest to field position -- but the column is a *dated snapshot*, see provenance. | beats 1, ties 10, loses 11 |
 
 **B is not a statement about the field.** MiniMol is one published model, not the leaderboard's
-best, and on most endpoints B is comparing our MiniMol fine-tune against the MiniMol paper -- which
-makes it a reproduction check wearing a comparison's clothes. **A is the honest reproduction
-number and C is the closest thing here to a field claim.**
+best, and on most endpoints B is comparing our MiniMol fine-tune against the MiniMol paper.
+
+### A is a DECLARED MISMATCH, not a reproduction
+
+The paper's figures are a **5-fold cross-validation ensemble**, selected from a sweep of ~18
+configurations, on a head of 512-2048 hidden units over 3-4 layers. Ours is a **single model**, one
+fixed configuration, 256 -> 128. The backbone is frozen in both. So A compares a single untuned
+model against a tuned ensemble, and that is how it is labelled rather than how it is corrected.
+
+**Matching has to be all three or none.** Ensembling is the largest of the three divergences, so
+fixing it alone is the worst available option: it would leave a tuned-vs-untuned comparison that now
+LOOKS matched, which is less honest than the present state, not more. **None-with-disclosure is the
+chosen option**, taken deliberately on 2026-12-28.
+
+All three divergences raise THEIR number without making ours worse, so the losses in column A are
+not evidence of a defect in our fine-tuning. They are the expected consequence of comparing one
+untuned model to an ensemble of five tuned ones.
 
 | endpoint | metric | n | ours (best config) | MiniMol (published) | vs MiniMol | SOTA Jan-2024 | vs SOTA | MolE |
 |---|---|---:|---|---|---:|---|---:|---|

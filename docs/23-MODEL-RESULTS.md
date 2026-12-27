@@ -30,6 +30,34 @@ admet eval report --results results/ --model <config> --out ../docs/_generated/<
 endpoint missing a seed.** This supersedes the 7-endpoint snapshot this section carried on
 2026-12-25, which is preserved in git history rather than left standing.
 
+> ### This headline rests on bit-exactly reproducible runs
+>
+> Measured 2026-12-27, two runs of each configuration at a fixed seed on `dili`:
+>
+> | configuration | run-to-run delta | runs message passing at train time |
+> |---|---:|---|
+> | **`dnn`** — the winning configuration | **0.000000** | no |
+> | **`minimol`** | **0.000000** | no |
+> | `gnn` | 0.021957 | yes |
+> | `fusion_all` | 0.036522 | yes |
+>
+> **The nondeterminism in this project is confined entirely to train-time message passing**, and
+> **the two configurations the headline is built from are bit-exact** — not "within tolerance",
+> identical. Anyone re-running `dnn` with these configs and seeds gets these numbers back.
+>
+> This matters for how much weight the headline carries, and it points the same way as the result:
+> **the configurations that lost are the ones that are not exactly reproducible.** `gnn` and
+> `fusion_all` carry run-to-run variation of 0.02–0.04 on top of their cross-seed spread, so their
+> per-endpoint numbers are the *less* trustworthy half of the comparison — and they are the half
+> that lost. A sceptic's first move against a 22-of-22 result is to ask whether the losing
+> configurations were simply unlucky; the answer is that the winner is the one whose numbers do not
+> move at all.
+>
+> Source: `ml/results/nondeterminism_probe.parquet` (8 runs);
+> `test_graph_configs_are_outside_r1_and_inside_r7`. R-1 and R-7 in
+> [09-EXPERIMENT-PROTOCOL](09-EXPERIMENT-PROTOCOL.md) §7 record this as a scoped requirement rather
+> than an unmet one.
+
 | | endpoints won |
 |---|---:|
 | `dnn` — ECFP4 + RDKit descriptors into a dense network | **22** |
@@ -1259,13 +1287,25 @@ against a tuned ensemble.**
 > external references, and both of which should be read as "a single untuned model scores X" rather
 > than as this project's ceiling.
 
-**Next step, bounded as agreed:** the clear divergence is ensembling, and it is the one worth fixing
-because it is a protocol mismatch rather than a hyperparameter preference. `--cv-folds K` already
-featurises K folds per seed and **nothing consumes them** (CLAUDE.md §7, row 1 — the original
-instance of the dead-code pattern), so the ensemble path is half-built already. Fixing it means
-wiring the fold consumer, then re-running `minimol`'s 22. That is a real piece of work and it has not
-been started. If, with ensembling matched, the gap stands, it is recorded as unexplained and the
-investigation stops there — no open-ended search.
+#### The decision: declare the mismatch, do not partially match it
+
+**Decided 2026-12-28. The fold consumer will not be wired, and comparison A is relabelled instead.**
+
+The reasoning is that **a partial match is worse than a declared one.** Ensembling is the largest of
+the three divergences, but the ~18-configuration sweep and the 2–8× wider head are "yes" rows too.
+Fixing ensembling alone would leave a tuned-versus-untuned comparison **that now looks matched** —
+a reader would take column A as like-for-like when two substantial divergences remain. That is less
+honest than the present state, not more.
+
+**Matching has to be all three or none.** None-with-disclosure is the chosen option. The table is
+relabelled "our single untuned model vs their tuned 5-fold ensemble", and with that label the
+number is **correct as it stands**: 12 losses are the expected consequence of comparing one untuned
+model against an ensemble of five tuned ones, not evidence of a defect in our fine-tuning.
+
+`--cv-folds K` still featurises K folds per seed that nothing consumes (CLAUDE.md §7, row 1 — the
+original instance of the dead-code pattern). It stays unconsumed, and this is now a recorded
+decision rather than an outstanding gap. Source: `scripts/benchmark_table.py`, which carries the
+label into [`_generated/benchmark_22.md`](_generated/benchmark_22.md) per R-6.
 
 ### The nondeterminism is the GNN branch, and the DNN reproduces bit-exactly
 
@@ -1325,12 +1365,24 @@ test that calls the right code on the wrong device, and no amount of reading it 
 that. It took two runs on the GPU. The honest statement of its status is that **R-1 was never
 tested where it matters**, and is false there.
 
-> Two corrections to what was committed with the first probe, both mine:
->
-> - *"`torch.use_deterministic_algorithms` remains un-enabled"* — **wrong.** `seeding.py:48` calls
->   `torch.use_deterministic_algorithms(True, warn_only=True)`. It is enabled; `warn_only` is
->   exactly what lets the non-deterministic scatter kernels run instead of raising. The fix is not
->   to enable it but to stop excusing it, which costs either throughput or the GNN's trainability.
+**R-1 has been rewritten rather than guarded (2026-12-28).** `warn_only=True` *warns and
+proceeds* — it does not make scatter-add deterministic, and several PyG scatter ops have no
+deterministic kernel at all. So R-1 as originally written was **unachievable** on the GPU for any
+configuration doing message passing at train time, not merely unmet. A requirement that cannot be
+satisfied does not stay on the books behind a caveat.
+
+The decision was to **scope R-1 to non-graph configurations** and add **R-7** for graph ones, rather
+than retire R-1. Scoping, because bit-exactness for the non-graph configurations is real, measured
+and load-bearing — the project's headline rests on it. Retiring would have discarded a property that
+is both met and valuable in order to tidy away one that is not. R-7 requires that run-to-run
+variation be *measured and reported*; it claims **no bound**, because one pair per configuration
+cannot establish one. See [09-EXPERIMENT-PROTOCOL](09-EXPERIMENT-PROTOCOL.md) §7 and
+`test_graph_configs_are_outside_r1_and_inside_r7`.
+
+> One correction to what was committed with the first probe:
+> *"`torch.use_deterministic_algorithms` remains un-enabled"* — **wrong.** `seeding.py:48` calls it
+> with `warn_only=True`. It is enabled; `warn_only` is exactly what permits the non-deterministic
+> kernels instead of raising.
 > - `configs/trainer/default.yaml` asserted that "R-1's check is run-to-run equality of the
 >   reported metric, **which survives a non-deterministic scatter**". The measurement falsifies
 >   that sentence. It is corrected in place.

@@ -169,11 +169,22 @@ def test_the_real_table_regenerates_over_all_22(tmp_path: Path) -> None:
     # The three comparisons must be stated separately, never collapsed into one headline --
     # B is mostly a reproduction check wearing a comparison's clothes, and saying so is the point.
     for marker in (
-        "**Reproduction.**",
+        # A is a DECLARED MISMATCH, not a reproduction -- decided 2026-12-28. Matching the paper's
+        # protocol has to be all three divergences or none, because fixing only the largest
+        # (ensembling) leaves a tuned-vs-untuned comparison that LOOKS matched. None-with-disclosure
+        # was chosen, so the label is load-bearing: without it the 12 losses read as our defect.
+        "single untuned model",
+        "tuned 5-fold ensemble",
+        "all three or none",
+        "None-with-disclosure",  # the phrase wraps in the generated file; match the unwrapped part
         "A mixture.",
         "SOTA Jan-2024",
         "B is not a statement about the field",
     ):
         assert marker in body, marker
+    assert "**Reproduction.**" not in body, (
+        "comparison A must NOT be labelled a reproduction: the paper's figures are a tuned 5-fold "
+        "ensemble and ours is a single untuned model, which is a declared protocol mismatch"
+    )
     # And the provenance tiers must name the live pages as NOT the source.
     assert "never**" in body or "**never**" in body, "the page/paper distinction must be stated"

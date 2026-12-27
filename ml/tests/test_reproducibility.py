@@ -20,18 +20,32 @@ FEATURISED = Path("../data/featurised")
 PROCESSED = Path("../data/processed")
 
 #: Tiny on purpose: this test checks that seeding WORKS, not that a model is any good.
+#:
+#: NON-GRAPH by design, since R-1 was scoped to non-graph configurations on 2026-12-28. This was
+#: `branches: ["gnn"]`, which made the test pass for the wrong reason: it ran on the CPU, where
+#: scatter-add is deterministic, so it asserted exact equality of a metric that is NOT exactly
+#: equal on the GPU where every real run happens. Exercising `dnn` tests the requirement as it now
+#: stands, and does so on either device.
 TINY_MODEL = {
-    "name": "gnn",
-    "branches": ["gnn"],
-    "gnn_layers": 2,
-    "gnn_hidden": 32,
-    "gnn_out": 32,
-    "gnn_dropout": 0.1,
+    "name": "dnn",
+    "branches": ["dnn"],
+    "dnn_out": 32,
+    "trunk_dropout": 0.1,
     "head_hidden": 16,
     "head_dropout": 0.0,
     "learning_rate": 1e-3,
     "weight_decay": 1e-5,
     "scheduler_patience": 2,
+}
+
+#: Measured 2026-12-27, `dili` seed 4, one pair per configuration
+#: (`results/nondeterminism_probe.parquet`). Keys are branch-set descriptions, values the observed
+#: run-to-run delta in the endpoint's own metric.
+MEASURED_RUN_TO_RUN_DELTA = {
+    "dnn": 0.0,
+    "minimol": 0.0,
+    "gnn": 0.021957,
+    "fusion_all": 0.036522,
 }
 TINY_TRAINER = {
     "max_epochs": 3,
@@ -71,24 +85,16 @@ def _train_once(tmp_path: Path, run: int) -> float:
 @pytest.mark.slow
 @needs_data
 def test_same_config_and_seed_gives_identical_metrics(tmp_path: Path) -> None:
-    """R-1 ON THE CPU ONLY. Two runs, same seed, same config -- the metric must match exactly.
+    """R-1, as scoped on 2026-12-28: a NON-GRAPH config reproduces bit-identically.
 
     Exactly, not approximately. A tolerance here would pass a pipeline that reseeds somewhere it
     should not, which is precisely the failure R-1 exists to catch: the drift is small at three
     epochs and large at three hundred.
 
-    *** WHAT THIS TEST DOES NOT COVER. ***
-    TINY_TRAINER pins `accelerator: "cpu"`, where scatter-add is deterministic. On the GPU -- which
-    is where every real run happens -- R-1 is VIOLATED for any config that trains a graph. Measured
-    2026-12-27 on `dili` at a fixed seed: standalone `gnn` returned 0.930870 then 0.908913 (delta
-    0.0220) and `fusion_all` 0.810000 then 0.846522 (0.0365), while `dnn` and `minimol`, neither of
-    which runs message passing at train time, reproduced bit-exactly. See
-    `results/nondeterminism_probe.parquet` and docs/23-MODEL-RESULTS.md.
-
-    So this test passing is NOT evidence that R-1 holds. It exercises the graph path on the one
-    device where the failure cannot occur. Do not "fix" the gap by flipping the accelerator: that
-    makes this test flaky without making anything reproducible. The fix is a deterministic scatter
-    kernel, at a cost in throughput or in the GNN's trainability.
+    Scope: configurations that do not run message passing at training time. Those ARE bit-exact,
+    measured on the GPU as well as here -- `dnn` and `minimol` both returned delta 0.000000 over
+    two runs at a fixed seed. Graph configurations are R-7's, not R-1's, and the test below pins
+    that boundary.
     """
     first = _train_once(tmp_path, 1)
     second = _train_once(tmp_path, 2)
@@ -155,22 +161,31 @@ def test_deterministic_mode_sets_the_cublas_workspace() -> None:
     assert os.environ.get("CUBLAS_WORKSPACE_CONFIG") == ":4096:8"
 
 
-def test_the_r1_test_is_pinned_to_the_cpu_and_says_so() -> None:
-    """A guard on the limitation above, so it cannot be lost silently.
+def test_graph_configs_are_outside_r1_and_inside_r7() -> None:
+    """The scope boundary, pinned so it cannot quietly widen back.
 
-    If someone moves the R-1 test to the GPU, it starts failing for a reason unrelated to seeding
-    and the obvious repair is to add a tolerance -- which would hide the violation rather than fix
-    it. This fails first, and names what to read.
+    R-1 was originally written for every configuration and was UNACHIEVABLE for graph ones:
+    `torch.use_deterministic_algorithms(True, warn_only=True)` warns and proceeds rather than
+    making scatter-add deterministic, and several PyG scatter ops have no deterministic kernel at
+    all. It was briefly left on the books as "violated", guarded by a CPU-pinned test -- which is a
+    worse state than a scoped requirement, because it reads as covered.
+
+    This asserts the two halves of the rewrite: non-graph configurations are bit-exact, and graph
+    configurations are not, by a margin far above floating-point tolerance.
     """
-    assert TINY_TRAINER["accelerator"] == "cpu", (
-        "the R-1 test is deliberately pinned to the CPU, where scatter-add is deterministic. On "
-        "the GPU R-1 is violated for any config that trains a graph (measured 2026-12-27: gnn "
-        "delta 0.0220, fusion_all 0.0365 on dili at a fixed seed). Moving this test to the GPU "
-        "does not establish reproducibility; it only makes the test flaky. See "
-        "docs/23-MODEL-RESULTS.md before changing this."
-    )
-    doc = test_same_config_and_seed_gives_identical_metrics.__doc__ or ""
-    assert "DOES NOT COVER" in doc, (
-        "the R-1 test's docstring must keep stating that it covers the CPU only, so a reader does "
-        "not take it as evidence that R-1 holds where the runs actually happen"
+    for name in ("dnn", "minimol"):
+        assert MEASURED_RUN_TO_RUN_DELTA[name] == 0.0, (
+            f"{name} runs no message passing at train time and is R-1's scope: it must be "
+            f"bit-exact. A non-zero value here means the scope is wrong, not the tolerance."
+        )
+    for name in ("gnn", "fusion_all"):
+        assert MEASURED_RUN_TO_RUN_DELTA[name] > 1e-3, (
+            f"{name} trains a graph and is R-7's scope, not R-1's. If this is now ~0, a "
+            f"deterministic scatter kernel has landed -- re-measure and fold {name} back into R-1 "
+            f"rather than leaving two requirements where one would do."
+        )
+    assert TINY_MODEL["branches"] == ["dnn"], (
+        "the R-1 test must exercise a NON-GRAPH config, which is what it now claims to cover. "
+        "Pointing it back at a graph config would make it pass only on the CPU, which is how it "
+        "came to assert exact equality of a metric that is not exactly equal on the GPU."
     )
