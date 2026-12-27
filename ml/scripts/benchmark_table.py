@@ -107,11 +107,50 @@ def best_per_endpoint(frame: pd.DataFrame) -> dict[str, dict[str, object]]:
     return out
 
 
-def build(published: dict, ours: dict[str, dict[str, object]]) -> tuple[str, dict[str, int]]:
+def verdict_against(
+    metric: str, ours_mean: float, ours_sd: float, reference: float
+) -> tuple[str, float]:
+    """Compare one of our figures to one reference figure, direction-aware.
+
+    A gap smaller than our own cross-seed spread is a TIE, not a win or a loss. Calling a
+    difference narrower than our own noise a win is the error this exists to prevent -- and
+    2026-12-27 put a floor under it from the other side too: the same configuration re-run at the
+    same seed moved by ~0.02 on `dili`, so a gap at that scale is not evidence of anything.
+    """
+    gap = _signed(metric) * (ours_mean - reference)
+    if abs(gap) <= ours_sd:
+        return "ties", gap
+    return ("beats" if gap > 0 else "loses"), gap
+
+
+def tally(
+    published: dict,
+    ours: dict[str, dict[str, object]],
+    column: str,
+    *,
+    restrict_to_model: str | None = None,
+) -> dict[str, int]:
+    """Count beats/ties/loses of our figures against one published column."""
+    counts = {"beats": 0, "ties": 0, "loses": 0, "pending": 0}
+    for name, ref in published.items():
+        mine = ours.get(name)
+        if mine is None or (restrict_to_model and mine["model"] != restrict_to_model):
+            counts["pending"] += 1
+            continue
+        outcome, _gap = verdict_against(
+            str(ref["metric"]), float(mine["mean"]), float(mine["sd"]), float(ref[column])
+        )
+        counts[outcome] += 1
+    return counts
+
+
+def build(
+    published: dict, ours: dict[str, dict[str, object]], per_model: dict[str, dict]
+) -> tuple[str, dict[str, object]]:
     lines = [
         "| endpoint | metric | n | ours (best config) | MiniMol (published) | vs MiniMol "
-        "| SOTA Jan-2024 | MolE |",
-        "|---|---|---:|---|---|---:|---|---|",
+        "| SOTA Jan-2024 | vs SOTA | MolE |",
+        "|---|---|---:|---|---|---:|---|---:|---|",
     ]
     beats = ties = loses = missing = 0
     for name in sorted(published):
@@ -122,73 +161,116 @@ def build(published: dict, ours: dict[str, dict[str, object]]) -> tuple[str, dic
             lines.append(
                 f"| `{name}` | {metric} | {ref['size']} | _pending_ | "
                 f"{ref['minimol']:.3f} ± {ref['minimol_std']:.3f} | — | "
-                f"{ref['sota_jan2024']:.3f} ± {ref['sota_std']:.3f} | "
+                f"{ref['sota_jan2024']:.3f} ± {ref['sota_std']:.3f} | — | "
                 f"{ref['mole']:.3f} ± {ref['mole_std']:.3f} |"
             )
             missing += 1
             continue
-        gap = _signed(metric) * (float(mine["mean"]) - float(ref["minimol"]))
-        # "within a seed-width" counts as a tie: a gap smaller than our own spread is not a gap.
-        if abs(gap) <= float(mine["sd"]):
-            verdict, mark = "ties", "≈"
-            ties += 1
-        elif gap > 0:
-            verdict, mark = "beats", "**+**"
+        outcome, gap = verdict_against(
+            metric, float(mine["mean"]), float(mine["sd"]), float(ref["minimol"])
+        )
+        sota_outcome, sota_gap = verdict_against(
+            metric, float(mine["mean"]), float(mine["sd"]), float(ref["sota_jan2024"])
+        )
+        mark = {"beats": "**+**", "ties": "≈", "loses": "-"}[outcome]
+        sota_mark = {"beats": "**+**", "ties": "≈", "loses": "-"}[sota_outcome]
+        counter = {"beats": "beats", "ties": "ties", "loses": "loses"}[outcome]
+        if counter == "beats":
             beats += 1
+        elif counter == "ties":
+            ties += 1
         else:
-            verdict, mark = "loses", "-"
             loses += 1
         lines.append(
             f"| `{name}` | {metric} | {ref['size']} | {mine['mean']:.3f} ± {mine['sd']:.3f} "
             f"(`{mine['model']}`) | {ref['minimol']:.3f} ± {ref['minimol_std']:.3f} | "
-            f"{mark} {gap:+.3f} ({verdict}) | "
-            f"{ref['sota_jan2024']:.3f} ± {ref['sota_std']:.3f} | "
+            f"{mark} {gap:+.3f} | "
+            f"{ref['sota_jan2024']:.3f} ± {ref['sota_std']:.3f} | {sota_mark} {sota_gap:+.3f} | "
             f"{ref['mole']:.3f} ± {ref['mole_std']:.3f} |"
         )
-    counts = {
+    counts: dict[str, object] = {
         "eligible": "",
         "beats": beats,
         "ties": ties,
         "loses": loses,
         "pending": missing,
         "total": len(published),
+        "reproduction": tally(published, per_model.get("minimol", {}), "minimol"),
+        "vs_sota": tally(published, ours, "sota_jan2024"),
+        "by_model": {
+            model: sum(1 for v in ours.values() if v["model"] == model)
+            for model in sorted({str(v["model"]) for v in ours.values()})
+        },
     }
     return "\n".join(lines), counts
 
 
-def document(table: str, counts: dict[str, int], source: dict) -> str:
-    scored = counts["beats"] + counts["ties"] + counts["loses"]
+def document(table: str, counts: dict[str, object], source: dict) -> str:
+    scored = int(counts["beats"]) + int(counts["ties"]) + int(counts["loses"])
+    repro = counts["reproduction"]
+    sota = counts["vs_sota"]
+    by_model = counts["by_model"]
+    by_model_text = ", ".join(f"`{m}` on {n}" for m, n in by_model.items())  # type: ignore[union-attr]
     return f"""<!-- GENERATED by ml/scripts/benchmark_table.py -- do not edit by hand (R-6). -->
 
 # The 22-endpoint benchmark table
 
-Our best configuration per endpoint against the published figures. **{scored} of
-{counts["total"]}** endpoints are scored at {SEEDS_REQUIRED} seeds; {counts["pending"]} are pending.
+**{scored} of {counts["total"]}** endpoints scored at {SEEDS_REQUIRED} seeds;
+{counts["pending"]} pending. Eligible configurations: {counts["eligible"]}. A configuration part
+way through a sweep is **not** eligible, not even for the endpoints it has reached -- its best
+endpoints are its luckiest ones.
 
-Against **MiniMol**, the same-class reference: **beats {counts["beats"]}**, ties
-{counts["ties"]}, loses {counts["loses"]}.
+## Read this first: there are THREE comparisons here, and they are different claims
 
-Eligible configurations: {counts["eligible"]}. A configuration part way through a sweep is **not**
-eligible, not even for the endpoints it has reached — its best endpoints are its luckiest ones.
+The single headline this table used to carry conflated them. Which configuration of ours is "best"
+varies by endpoint -- here {by_model_text} -- so a row's meaning changes with it.
+
+| # | comparison | what it answers | result |
+|---|---|---|---|
+| **A** | our `minimol` vs **published MiniMol** | **Reproduction.** Does our fine-tuning of the same stage-1 weights match the authors'? | beats {repro["beats"]}, ties {repro["ties"]}, loses {repro["loses"]} |
+| **B** | our **best config** vs **published MiniMol** | A mixture. On endpoints where our `minimol` wins it is A again; where our `dnn` wins it is our DNN against one published model. | beats {counts["beats"]}, ties {counts["ties"]}, loses {counts["loses"]} |
+| **C** | our **best config** vs **SOTA Jan-2024** | Closest to field position -- but the column is a *dated snapshot*, see provenance. | beats {sota["beats"]}, ties {sota["ties"]}, loses {sota["loses"]} |
+
+**B is not a statement about the field.** MiniMol is one published model, not the leaderboard's
+best, and on most endpoints B is comparing our MiniMol fine-tune against the MiniMol paper -- which
+makes it a reproduction check wearing a comparison's clothes. **A is the honest reproduction
+number and C is the closest thing here to a field claim.**
 
 {table}
 
-## How to read this
+## Provenance of the reference columns, in tiers
 
-- **MiniMol is the same-class comparison and the headline count is against it.** Our GNN branch
-  *is* MiniMol, so a gap here is a gap in our fine-tuning protocol, not in model class.
-  `SOTA Jan-2024` is the best of a TOP5 leaderboard pool and is same-class with nothing here; it
-  is shown for context and is not what the count is computed against.
-- **A gap smaller than our own cross-seed spread counts as a tie** (`≈`), not a win or a loss.
-  Calling a difference narrower than our own noise a win is the error this column exists to avoid.
-- **Reference values are from the paper, not the live pages.** Source: {source.get("source", "?")},
-  table {source.get("table", "?")}, retrieved {source.get("retrieved", "?")}, checked field by
-  field against the paper's HTML by `scripts/verify_table2.py`. On 2026-12-25 a live TDC page was
-  found serving another benchmark's leaderboard, and a result here was wrongly written up as a
-  reproduction failure on the strength of it. Where `configs/leaderboard.yaml` (what the live pages
-  display) disagrees with the paper, **both are recorded and the paper's value is used**.
-- **Every figure is the TDC protocol**: `admet_group` splits as supplied, {SEEDS_REQUIRED} seeds,
-  mean ± sd, test set touched once per seed per endpoint.
+Reference values are treated with the same scepticism as our own (CLAUDE.md, the too-good rule).
+All three columns come from `configs/minimol_table2.yaml` -- transcribed from the paper and
+re-checked field by field against the paper's HTML by `scripts/verify_table2.py` -- and **never**
+from the live TDC pages. On 2026-12-25 a live page was found serving another benchmark's
+leaderboard, and a result here was wrongly written up as a reproduction failure on the strength of
+it.
+
+| column | tier | what it actually is |
+|---|---|---|
+| `MiniMol (published)` | **first-hand** | the paper's own result for its own model |
+| `MolE` | second-hand | MiniMol's paper transcribing MolE's paper -- a relayed transcription, verified against MiniMol's HTML, *not* against MolE's own paper |
+| `SOTA Jan-2024` | second-hand, dated | MiniMol's paper transcribing a **leaderboard snapshot from January 2024**. Its underlying source is the page class that was found contaminated, though fixed and dated in a reviewable document rather than live |
+
+**The `SOTA Jan-2024` column disagrees with today's live pages on 8 of 22 endpoints** -- `ppbr_az`
+by 0.086, `cyp2c9_substrate_carbonmangels` by 0.033, `dili` by 0.031, `caco2_wang` and
+`solubility_aqsoldb` by 0.020, `lipophilicity_astrazeneca` by 0.011, `bbb_martins` and `hia_hou` by
+0.004. Most of that is two years of submissions, not error -- but it is why comparison C is a
+position against *January 2024*, not against the field now.
+
+## How to read the verdict columns
+
+- **A gap smaller than our own cross-seed spread is a tie** (`≈`), not a win or a loss.
+- **And a gap around 0.02 is not evidence of anything**: the same configuration re-run at the same
+  seed moved by ~0.02 on `dili` (2026-12-27). A single pair does not estimate how much of the
+  spread that is, so no correction is applied -- it is a floor on what a gap must clear to mean
+  something.
+- **Every figure of ours is the TDC protocol**: `admet_group` splits as supplied,
+  {SEEDS_REQUIRED} seeds, mean ± sd, test fold touched once per seed per endpoint.
+
+Source: {source.get("source", "?")}, table {source.get("table", "?")}, retrieved
+{source.get("retrieved", "?")}.
 """
 
 
@@ -228,18 +310,31 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"eligible : {', '.join(eligible)}")
     ours = best_per_endpoint(frame[frame["model"].isin(eligible)])
-    table, counts = build(published, ours)
+    per_model = {
+        model: best_per_endpoint(frame[frame["model"] == model]) for model in eligible
+    }
+    table, counts = build(published, ours, per_model)
     counts["eligible"] = ", ".join(eligible)
     text = document(table, counts, source)
 
     # The artefact is verified before it is reported, not after (CLAUDE.md 7b).
-    if text.count("\n|") < counts["total"]:
+    if text.count("\n|") < int(counts["total"]):
         print("built a table with fewer rows than endpoints", file=sys.stderr)
         return 1
 
+    repro = counts["reproduction"]
+    sota = counts["vs_sota"]
     print(
-        f"{counts['beats']} beat, {counts['ties']} tie, {counts['loses']} lose, "
-        f"{counts['pending']} pending, of {counts['total']}"
+        f"A reproduction (our minimol vs published MiniMol): {repro['beats']} beat, "
+        f"{repro['ties']} tie, {repro['loses']} lose"
+    )
+    print(
+        f"B our best vs published MiniMol (MIXED claim): {counts['beats']} beat, "
+        f"{counts['ties']} tie, {counts['loses']} lose"
+    )
+    print(
+        f"C our best vs SOTA Jan-2024 (dated snapshot): {sota['beats']} beat, "
+        f"{sota['ties']} tie, {sota['loses']} lose"
     )
     if args.check_only:
         print("check-only: nothing written")

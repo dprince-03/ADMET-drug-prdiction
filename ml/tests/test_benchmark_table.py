@@ -118,29 +118,33 @@ def test_no_eligible_configuration_is_an_error_not_an_empty_table(tree: Path) ->
 
 def test_a_gap_inside_our_own_spread_is_a_tie_not_a_win(tree: Path) -> None:
     """Calling a difference narrower than our own cross-seed noise a win is the error the tie
-    column exists to prevent."""
+    column exists to prevent. Reinforced 2026-12-27: a gap around 0.02 is not evidence of
+    anything, since the same config re-run at the same seed moved by that much."""
     _write(tree, "dnn", shift=0.0005)
     code, text = _run(tree, "--models", "dnn")
     assert code == 0, text
     body = (tree / "out.md").read_text()
-    assert "ties" in body
-    assert "beats 0" in body
+    assert "beats 0, ties 3, loses 0" in body, body[:1200]
 
 
 def test_a_real_gain_beyond_the_spread_is_a_win(tree: Path) -> None:
     _write(tree, "dnn", shift=0.05)
     code, _ = _run(tree, "--models", "dnn")
     assert code == 0
-    assert "beats 3" in (tree / "out.md").read_text()
+    assert "beats 3, ties 0, loses 0" in (tree / "out.md").read_text()
 
 
 def test_mae_direction_is_respected(tree: Path) -> None:
-    """Lower MAE is better. A naive subtraction scores an improvement as a loss."""
+    """Lower MAE is better. A naive subtraction scores an improvement as a loss.
+
+    0.300 -> 0.250 MAE is a 0.050 IMPROVEMENT, so the row must show a positive gap, not -0.050.
+    """
     _write(tree, "dnn", shift=0.05)
     _run(tree, "--models", "dnn")
     body = (tree / "out.md").read_text()
     row = next(line for line in body.splitlines() if "caco2_wang" in line)
-    assert "beats" in row, row
+    assert "+0.050" in row, row
+    assert "-0.050" not in row, row
 
 
 def test_the_real_table_regenerates_over_all_22(tmp_path: Path) -> None:
@@ -161,4 +165,15 @@ def test_the_real_table_regenerates_over_all_22(tmp_path: Path) -> None:
     for name in published:
         assert f"`{name}`" in body, name
     assert "do not edit by hand" in body
-    assert "pending" not in body.split("## How to read this")[0] or "0 are pending" in body
+    assert "0 pending" in body, "the real tree should have every endpoint scored"
+    # The three comparisons must be stated separately, never collapsed into one headline --
+    # B is mostly a reproduction check wearing a comparison's clothes, and saying so is the point.
+    for marker in (
+        "**Reproduction.**",
+        "A mixture.",
+        "SOTA Jan-2024",
+        "B is not a statement about the field",
+    ):
+        assert marker in body, marker
+    # And the provenance tiers must name the live pages as NOT the source.
+    assert "never**" in body or "**never**" in body, "the page/paper distinction must be stated"
