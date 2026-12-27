@@ -65,11 +65,28 @@ This PROPAGATES into the threshold. 0.0376 = 0.0671 x 0.560 inherits it, and CON
 set as roughly half of 0.0376 -- so the pre-registered threshold is itself derived from a
 non-quantity, not merely applied to one. Read any CONFIRMS or REFUTES with that in mind.
 
-Left standing on purpose. It is pinned by test_the_thresholds_are_the_ones_that_were_pre_registered,
-and correcting it mid-experiment -- in the direction that makes a confirmation easier to reach -- is
-the move pre-registration exists to prevent. The replacement form is specified and tested below for
-the warmup criterion: standardise each endpoint's gain by that endpoint's own pooled per-seed sd.
-Any future criterion in this project uses that form; this one is read honestly instead.
+Left standing on purpose: it is pinned by
+test_the_thresholds_are_the_ones_that_were_pre_registered, and a criterion is not edited while the
+sweep it will judge is running. The replacement form is specified and tested below for the warmup
+criterion: standardise each endpoint's gain by that endpoint's own pooled per-seed sd. Any future
+criterion in this project uses that form; this one is read honestly instead.
+
+WHICH WAY THE EDIT WOULD CUT, computed 2026-12-27 rather than assumed. An earlier version of this
+note said the correction ran "in the direction that makes a confirmation easier to reach". That was
+asserted and is wrong. Per-endpoint, the raw-equivalent of a 0.5 sd threshold against the 0.020 in
+force:
+
+    ames                    sd 0.0253 -> 0.0127   more permissive
+    bbb_martins             sd 0.0244 -> 0.0122   more permissive
+    bioavailability_ma      sd 0.0580 -> 0.0290   STRICTER
+    caco2_wang              sd 0.0426 -> 0.0213   STRICTER
+    clearance_hepatocyte_az sd 0.1267 -> 0.0633   STRICTER
+    clearance_microsome_az  sd 0.0611 -> 0.0306   STRICTER
+
+Under equal raw gain on every endpoint the standardised criterion fires at g >= 0.0206 against the
+raw 0.0200: marginally STRICTER, and stricter on 4 of 6 endpoints. Standardising does not loosen or
+tighten uniformly -- it redistributes strictness toward the high-variance endpoints, which is its
+purpose. The decision to leave the threshold stands on the pre-registration rule alone.
 
 -------------------------------------------------------------------------------------------
 SCOPE: WHAT THE gnn_lstm SWEEP CAN AND CANNOT ANSWER

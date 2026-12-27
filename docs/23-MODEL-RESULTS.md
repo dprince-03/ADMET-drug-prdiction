@@ -748,13 +748,44 @@ which is optimistic, so the confirmation threshold is set at roughly half of it.
 >
 > **Not fixed, deliberately.** It was pre-registered and is pinned by
 > `test_the_thresholds_are_the_ones_that_were_pre_registered`; changing a threshold after seeing
-> the result it is about to judge is the exact move pre-registration exists to prevent — and the
-> correction would be in the direction that makes a confirmation easier to reach. The replacement
+> the result it is about to judge is the exact move pre-registration exists to prevent. The
+> replacement
 > is already specified and tested for the warmup criterion below: standardise each endpoint's gain
 > by that endpoint's own pooled per-seed sd
 > (`test_the_effect_is_standardised_so_endpoint_scales_do_not_dominate`). Any future criterion in
 > this project uses that form. This one is left standing, with its defect stated, because a
 > criterion quietly improved mid-experiment is worth less than a flawed one read honestly.
+>
+> **CORRECTED 2026-12-27, same day.** The paragraph above originally ended "and the correction
+> would be in the direction that makes a confirmation easier to reach". **That was asserted, not
+> computed, and it is wrong.** Computed from the pre-fix record
+> (`test_standardising_is_not_the_permissive_direction`):
+>
+> | endpoint | per-seed sd | raw-equivalent of a 0.5 sd threshold | vs 0.020 |
+> |---|---:|---:|---|
+> | `ames` | 0.0253 | 0.0127 | more permissive |
+> | `bbb_martins` | 0.0244 | 0.0122 | more permissive |
+> | `bioavailability_ma` | 0.0580 | 0.0290 | **stricter** |
+> | `caco2_wang` | 0.0426 | 0.0213 | **stricter** |
+> | `clearance_hepatocyte_az` | 0.1267 | 0.0633 | **stricter** |
+> | `clearance_microsome_az` | 0.0611 | 0.0306 | **stricter** |
+>
+> Under the simplest comparable assumption — the same raw gain on every endpoint — the
+> standardised criterion fires at **g ≥ 0.0206** against the raw criterion's **g ≥ 0.0200**. It is
+> marginally *stricter* overall, and **4 of 6** endpoints individually. What standardising actually
+> does is not loosen or tighten uniformly: it *redistributes* strictness toward the high-variance
+> endpoints, which is the point of it. `clearance_hepatocyte_az` at sd 0.1267 becomes three times
+> harder to pass; `ames` at sd 0.0253 becomes easier.
+>
+> So the decision to leave the threshold alone rests on the pre-registration rule **alone** — a
+> criterion is not edited while the sweep it will judge is running — and not on any claim about
+> which way the edit would cut. The decision is unchanged; one of its two stated reasons was not a
+> fact.
+>
+> Worth recording as a repeat of this project's own lesson: that sentence asserted a plausible
+> direction *in the same block as flagging someone else's uncomputed figure*. It read as reasoning
+> and was not. The CI doc gate exists to catch exactly this, and did not, because an unsourced
+> claim with no test name attached is invisible to it unless someone asks.
 >
 > Audited at the same time: wave 1's headline is a **count** (22 of 22), not an average, so it is
 > unaffected. The `0.0672` reparameterisation gain is `caco2_wang` alone — one endpoint, one

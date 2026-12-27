@@ -6,6 +6,8 @@
 #   scripts/run_grid.sh --jobs 2 lstm cnn
 #   scripts/run_grid.sh --then-feasibility gnn dnn lstm
 #   scripts/run_grid.sh --wait-for "gnn dnn lstm" cnn gnn_cnn fusion_all
+#   scripts/run_grid.sh --wait-for gnn_lstm \
+#       --wait-sentinel artifacts/runs/logs/wave_gnn_lstm_driver.log fusion_all
 #   scripts/run_grid.sh --probe-endpoint caco2_wang gnn_lstm cnn gnn_cnn fusion_all
 #
 # RUN IT UNDER tmux OR screen:
@@ -33,6 +35,9 @@ JOBS=3
 SEEDS="0,1,2,3,4"
 THEN_FEASIBILITY=0
 WAIT_FOR=""
+WAIT_SENTINEL=""
+RESULTS_DIR="results"
+CHECK_TERMINAL=0
 PROBE_ENDPOINT=""
 CONFIGS=()
 
@@ -42,6 +47,9 @@ while [ $# -gt 0 ]; do
     --seeds) SEEDS="$2"; shift 2 ;;
     --then-feasibility) THEN_FEASIBILITY=1; shift ;;
     --wait-for) WAIT_FOR="$2"; shift 2 ;;
+    --wait-sentinel) WAIT_SENTINEL="$2"; shift 2 ;;
+    --results-dir) RESULTS_DIR="$2"; shift 2 ;;
+    --check-terminal) CHECK_TERMINAL=1; shift ;;
     --probe-endpoint) PROBE_ENDPOINT="$2"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -68,11 +76,12 @@ export PYTHONUNBUFFERED=1
 # `pgrep admet` would also match this script's own children once it starts, or an ad-hoc run
 # begun meanwhile. "every named config has all 22 endpoints in its parquet" is the thing that
 # actually has to be true before the next wave should start.
-if [ -n "$WAIT_FOR" ]; then
-  echo "=== waiting for [$WAIT_FOR] to reach 22 endpoints each, from $(date -Is) ==="
-  wait_deadline=$(( $(date +%s) + 48*3600 ))
-  while true; do
-    remaining=$(uv run --no-sync python - "$WAIT_FOR" <<'PY'
+# --check-terminal evaluates the wait condition once and exits, training nothing. It exists so
+# the terminal-state branch can be DRIVEN by a test rather than reasoned about: this script had no
+# injectable paths at all, which is how a success-only trigger shipped unnoticed.
+#   exit 0 = terminal (this wave would start)   exit 3 = not terminal (it would keep waiting)
+if [ "$CHECK_TERMINAL" -eq 1 ]; then
+  missing=$(uv run --no-sync python - "$WAIT_FOR" "$RESULTS_DIR" <<'PY'
 import sys
 from pathlib import Path
 
@@ -80,7 +89,42 @@ import pandas as pd
 
 outstanding = []
 for name in sys.argv[1].split():
-    path = Path(f"results/ablation_{name}_scratch.parquet")
+    path = Path(sys.argv[2]) / f"ablation_{name}_scratch.parquet"
+    try:
+        done = pd.read_parquet(path)["dataset"].nunique()
+    except Exception:
+        done = 0
+    if done < 22:
+        outstanding.append(f"{name}:{done}/22")
+print(" ".join(outstanding))
+PY
+)
+  if [ -z "$missing" ]; then
+    echo "TERMINAL complete: every config reached 22/22"
+    exit 0
+  fi
+  if [ -n "$WAIT_SENTINEL" ] && [ -f "$WAIT_SENTINEL" ] \
+     && grep -qE "GRID COMPLETE|DRIVER_EXIT" "$WAIT_SENTINEL"; then
+    echo "TERMINAL incomplete: upstream finished short, outstanding: $missing"
+    exit 0
+  fi
+  echo "NOT TERMINAL: still running, outstanding: $missing"
+  exit 3
+fi
+
+if [ -n "$WAIT_FOR" ]; then
+  echo "=== waiting for [$WAIT_FOR] to reach 22 endpoints each, from $(date -Is) ==="
+  wait_deadline=$(( $(date +%s) + 48*3600 ))
+  while true; do
+    remaining=$(uv run --no-sync python - "$WAIT_FOR" "$RESULTS_DIR" <<'PY'
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+outstanding = []
+for name in sys.argv[1].split():
+    path = Path(sys.argv[2]) / f"ablation_{name}_scratch.parquet"
     try:
         done = pd.read_parquet(path)["dataset"].nunique()
     except Exception:
@@ -91,6 +135,41 @@ print(" ".join(outstanding))
 PY
 )
     [ -z "$remaining" ] && break
+    # TERMINAL STATE, not success-only. Waiting on "22/22" alone never fires if the upstream wave
+    # ends at 20/22 because two endpoints errored: the deadline expires and this wave silently
+    # never runs. That is the same failure class as the nohup teardowns and the probe verdict that
+    # only went to stdout -- a job that did not happen, with nothing on disk saying so. A
+    # fusion_all run over 20 endpoints is worth having; one that never started is not.
+    if [ -n "$WAIT_SENTINEL" ] && [ -f "$WAIT_SENTINEL" ] \
+       && grep -qE "GRID COMPLETE|DRIVER_EXIT" "$WAIT_SENTINEL"; then
+      echo "=== upstream wave reached a TERMINAL state $(date -Is) ==="
+      echo "=== it did NOT complete all 22: still outstanding: $remaining ==="
+      echo "=== starting this wave anyway over whatever landed ==="
+      # The missing list goes to stdout, which is this driver's log file on disk -- not to the
+      # screen buffer, which dies with the session and can be read by nothing.
+      uv run --no-sync python - "$WAIT_FOR" <<'PY' || true
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+ALL = sorted(
+    pd.read_parquet("results/ablation_dnn_scratch.parquet")["dataset"].unique()
+) if Path("results/ablation_dnn_scratch.parquet").is_file() else []
+
+for name in sys.argv[1].split():
+    path = Path(f"results/ablation_{name}_scratch.parquet")
+    try:
+        got = sorted(pd.read_parquet(path)["dataset"].unique())
+    except Exception as exc:
+        print(f"MISSING_ENDPOINTS {name}: could not read {path}: {exc}")
+        continue
+    missing = [d for d in ALL if d not in got] if ALL else []
+    print(f"COMPLETED_ENDPOINTS {name}: {len(got)}/22 -> {' '.join(got)}")
+    print(f"MISSING_ENDPOINTS {name}: {len(missing)} -> {' '.join(missing) or '(none)'}")
+PY
+      break
+    fi
     if [ "$(date +%s)" -gt "$wait_deadline" ]; then
       echo "GAVE UP $(date -Is): still outstanding: $remaining"
       exit 1
@@ -98,7 +177,7 @@ PY
     echo "[$(date -Is)] still outstanding: $remaining"
     sleep 300
   done
-  echo "=== [$WAIT_FOR] complete, starting this wave $(date -Is) ==="
+  echo "=== [$WAIT_FOR] wait finished, starting this wave $(date -Is) ==="
 fi
 
 # --- probe one endpoint before spending the wave ------------------------------------------

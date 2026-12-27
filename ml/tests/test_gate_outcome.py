@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import statistics
 import sys
 from pathlib import Path
 from typing import Any
@@ -407,3 +408,38 @@ def test_the_script_states_what_the_gnn_lstm_sweep_cannot_answer() -> None:
     doc = outcome.__doc__ or ""
     assert "fusion_all" in doc
     assert "DOES NOT" in doc
+
+
+def test_standardising_is_not_the_permissive_direction() -> None:
+    """Pins a numeric claim in docs/23-MODEL-RESULTS.md that was first ASSERTED and was wrong.
+
+    The flag on CONFIRM_MIN_GAIN originally said the standardised correction "runs in the direction
+    that makes a confirmation easier to reach". It does not. Computed from the committed pre-fix
+    record: under equal raw gain on every endpoint the standardised criterion fires LATER than the
+    raw one, and is stricter on 4 of the 6 endpoints individually. The decision to leave the
+    threshold alone therefore rests on the pre-registration rule, not on the edit's direction.
+
+    Skipped rather than failed where the record is absent, so a fresh clone without results does
+    not fail CI on a claim about data it does not have.
+    """
+    record = Path(__file__).resolve().parents[1] / "results/ablation_gnn_lstm_pregate.parquet"
+    if not record.is_file():
+        pytest.skip("pre-fix record not present")
+
+    frame = pd.read_parquet(record)
+    sds = {
+        str(name): float(group["test_score"].std(ddof=1))
+        for name, group in frame.groupby("dataset")
+    }
+    assert len(sds) == 6, f"expected the 6 overlapping endpoints, got {sorted(sds)}"
+
+    # The raw-equivalent of a 0.5 sd threshold, endpoint by endpoint.
+    stricter = [name for name, sd in sds.items() if 0.5 * sd > outcome.CONFIRM_MIN_GAIN]
+    assert len(stricter) == 4, f"expected 4 stricter endpoints, got {sorted(stricter)}"
+
+    # Under equal raw gain everywhere: standardised fires at 0.5 / mean(1/sd), raw at 0.020.
+    fires_standardised = 0.5 / statistics.mean(1.0 / sd for sd in sds.values())
+    assert fires_standardised > outcome.CONFIRM_MIN_GAIN, (
+        "standardising was claimed to be the permissive direction; it fires later, not sooner"
+    )
+    assert fires_standardised == pytest.approx(0.0206, abs=0.0005)
