@@ -1,0 +1,62 @@
+{
+  "what": "Published one-step retrosynthesis top-k on USPTO-50k, for comparison with this project's feasibility model.",
+  "retrieved": "2026-12-28",
+  "provenance_rule": "Every figure below was extracted LOCALLY from the paper PDF with pdftotext, by this repository, and read off the extracted table. None was taken from a leaderboard page, a GitHub README, a survey, or a model-written summary of a page. This matters because a relayed transcription is the failure this project already recorded once: the response to 'do not trust a transcription' cannot be another transcription.",
+  "sources": {
+    "liu2017": {
+      "arxiv": "1706.01643",
+      "title": "Retrosynthetic Reaction Prediction Using Neural Sequence-to-Sequence Models",
+      "pdf_sha256_prefix": "see tool-results copy; fetched via arxiv.org/pdf/1706.01643",
+      "table": "Table 2"
+    },
+    "gln2019": {
+      "arxiv": "2001.01408",
+      "title": "Retrosynthesis Prediction with Conditional Graph Logic Network",
+      "pdf_sha256_prefix": "79e0d76657f2a638",
+      "table": "Table 3 (top-k exact match accuracy); Table 1 for split sizes"
+    },
+    "graph2smiles2021": {
+      "arxiv": "2110.09681",
+      "title": "Permutation Invariant Graph-to-Sequence Model for Template-Free Retrosynthesis and Reaction Prediction",
+      "pdf_sha256_prefix": "638c3c6266b91c95",
+      "table": "Table 3 (Retrosynthesis results on USPTO_50k without reaction type)"
+    }
+  },
+  "the_setting_distinction_that_decides_comparability": {
+    "note": "USPTO-50k is reported in two settings and they are not comparable. 'Reaction class unknown' gives the model only the product. 'Reaction class given as prior' additionally tells it which of the 10 broad reaction types applies, which is a large hint. Our model receives no class token, so ONLY the class-unknown rows are like-for-like.",
+    "the_trap": "The most apparently comparable baseline is the least comparable. Liu et al. 2017 is the LSTM seq2seq whose architecture ours follows, and its widely-quoted ~37% top-1 is a CLASS-GIVEN figure: the paper states the source sequence is built 'with a reaction type token prepended to the sequence', at training and at test time. GLN's table lists seq2seq[10] at 37.4 only in the class-given panel; the class-unknown panel has no seq2seq row at all. Liu et al. also split its own differently-preprocessed corpus 8:1:1, not the retrosim partition. So it differs from us in BOTH the setting and the split."
+  },
+  "class_unknown": {
+    "_comment": "The comparable setting. top-1 / top-3 / top-5 / top-10; null where the paper reports no value.",
+    "retrosim (Coley et al. 2017)":        {"family": "similarity-based template retrieval", "top_1": 37.3, "top_3": 54.7, "top_5": 63.3, "top_10": 74.1, "source": "gln2019 Table 3"},
+    "transformer (Karpov et al. 2019)":    {"family": "transformer on SMILES",               "top_1": 37.9, "top_3": 57.3, "top_5": 62.7, "top_10": null, "source": "gln2019 Table 3"},
+    "AutoSynRoute (Lin et al. 2020)":      {"family": "transformer + MCTS",                  "top_1": 43.1, "top_3": 64.6, "top_5": 71.8, "top_10": 78.7, "source": "graph2smiles2021 Table 3"},
+    "SCROP (Zheng et al. 2020)":           {"family": "transformer + syntax corrector",      "top_1": 43.7, "top_3": 60.0, "top_5": 65.2, "top_10": 68.7, "source": "graph2smiles2021 Table 3"},
+    "neuralsym (Segler & Waller 2017)":    {"family": "template classifier",                 "top_1": 44.4, "top_3": 65.3, "top_5": 72.4, "top_10": 78.9, "source": "gln2019 Table 3"},
+    "GET (Mao et al. 2021)":               {"family": "graph-enhanced transformer",          "top_1": 44.9, "top_3": 58.8, "top_5": 62.4, "top_10": 65.9, "source": "graph2smiles2021 Table 3"},
+    "Tied Transformer (Kim et al. 2021)":  {"family": "transformer, tied encoder/decoder",   "top_1": 47.1, "top_3": 67.2, "top_5": 73.5, "top_10": 78.5, "source": "graph2smiles2021 Table 3"},
+    "Graph2SMILES D-GAT (Tu & Coley 2021)":{"family": "graph-to-sequence",                   "top_1": 51.2, "top_3": 66.3, "top_5": 70.4, "top_10": 73.9, "source": "graph2smiles2021 Table 3"},
+    "GLN (Dai et al. 2019)":               {"family": "template + conditional graph logic",  "top_1": 52.5, "top_3": 69.0, "top_5": 75.6, "top_10": 83.7, "source": "gln2019 Table 3"},
+    "Graph2SMILES D-GCN (Tu & Coley 2021)":{"family": "graph-to-sequence",                   "top_1": 52.9, "top_3": 66.5, "top_5": 70.0, "top_10": 72.9, "source": "graph2smiles2021 Table 3"}
+  },
+  "class_given_not_comparable_to_ours": {
+    "_comment": "Recorded so the distinction is checkable, NOT for comparison with our number.",
+    "expertSys":                          {"top_1": 35.4, "top_3": 52.3, "source": "gln2019 Table 3"},
+    "seq2seq (Liu et al. 2017), as reported by GLN": {"top_1": 37.4, "top_3": 52.4, "source": "gln2019 Table 3"},
+    "retrosim":                           {"top_1": 52.9, "top_3": 73.8, "source": "gln2019 Table 3"},
+    "neuralsym":                          {"top_1": 55.3, "top_3": 76.0, "source": "gln2019 Table 3"},
+    "GLN":                                {"top_1": 64.2, "top_3": 79.1, "source": "gln2019 Table 3"},
+    "seq2seq (Liu et al. 2017), the paper's own Table 2, on its OWN 8:1:1 split": {
+      "top_1": 34.1, "top_3": 51.1, "top_5": 56.5, "top_10": 62.0, "top_20": 66.8, "top_50": 71.9,
+      "baseline_row_same_table": {"top_1": 34.8, "top_3": 53.2, "top_5": 59.8, "top_10": 65.7, "top_20": 69.0, "top_50": 69.8},
+      "source": "liu2017 Table 2",
+      "caveat": "Class-given AND a different split. Doubly non-comparable to our figure."
+    }
+  },
+  "split_sizes_confirmed_from_the_paper": {
+    "train": 40008, "valid": 5001, "test": 5007,
+    "source": "gln2019 Table 1, read from the locally extracted PDF",
+    "why_recorded": "These three integers entered this repository from recollection and were corroborated only by an unattributed mirror. They now have a published source read locally. GLN states verbatim: 'We use exactly the same training/validation/test splits as Coley et al. [8]' -- Coley et al. being retrosim, the distribution this repo pins by SHA-256.",
+    "avg_reactants_per_reaction": 1.71
+  }
+}
