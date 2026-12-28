@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -15,8 +16,9 @@ from lightning.pytorch.loggers import CSVLogger
 from admet.feasibility.beam import beam_search, beams_to_smiles
 from admet.feasibility.data import CANONICAL_UNVERIFIED
 from admet.feasibility.dataset import load_split, make_loader
-from admet.feasibility.eval import RetroMetrics, top_k_accuracy
+from admet.feasibility.eval import RetroMetrics, top_k_accuracy, verify_decode
 from admet.feasibility.lit_module import RetrosynthesisModule
+from admet.feasibility.scoring import candidates_from_beam, score_beam
 from admet.feasibility.vocab import ReactionVocab, build_vocab
 from admet.seeding import seed_everything
 
@@ -197,13 +199,35 @@ def evaluate_retrosynthesis(
     width: int = 10,
     limit: int | None = None,
     batch_size: int = 16,
+    building_blocks: frozenset[str] | None = None,
+    catalogue_name: str | None = None,
+    exclude_products: frozenset[str] | None = None,
 ) -> RetroMetrics:
-    """Beam-decode `split` and report top-k plus the invalid rate.
+    """Beam-decode `split` and report top-k, the invalid rate and the three-way verdict.
 
     `limit` exists because a width-10 beam over ~5,000 test products is slow; a truncated run is
     reported with its own n_examples so a partial evaluation cannot be mistaken for a full one.
+
+    `exclude_products` drops contaminated products before decoding. Under the canonical partition
+    some test products also appear in train -- a property of the published benchmark, not of this
+    pipeline -- and top-k over those is recall, not prediction.
+
+    `building_blocks` decides the `feasible` bucket. With none, nothing is purchasable and every
+    parsing candidate is `one_step_short` by construction, so `catalogue_name` is recorded
+    alongside the counts and a verdict distribution without one must not be read as a
+    purchasability rate.
     """
     frame = load_split(reactions, split)
+    if exclude_products:
+        before = len(frame)
+        frame = frame[~frame["product"].isin(exclude_products)].reset_index(drop=True)
+        logger.info(
+            "excluded %d of %d %s products as contaminated; %d remain",
+            before - len(frame),
+            before,
+            split,
+            len(frame),
+        )
     if limit is not None:
         frame = frame.head(limit)
 
@@ -212,6 +236,7 @@ def evaluate_retrosynthesis(
 
     predictions: list[list[str]] = []
     targets: list[str] = [str(value) for value in frame["reactants"]]
+    verdicts: Counter[str] = Counter()
 
     loader = make_loader(frame, vocab, batch_size=batch_size, num_workers=0)
     for batch in loader:
@@ -223,8 +248,23 @@ def evaluate_retrosynthesis(
             width=width,
         )
         predictions.extend(beams_to_smiles(row, vocab) for row in beams)
+        # The product-facing verdict, from the SAME decode as top-k. Computed here rather than in
+        # a second pass so the two numbers cannot disagree -- and so `score_beam` is reached by
+        # the pipeline at all. Until 2026-12-28 it was called from tests only (section 7).
+        for row in beams:
+            verdicts[
+                score_beam(
+                    candidates_from_beam(row, vocab), building_blocks=building_blocks
+                ).verdict
+            ] += 1
+
+    # Section 7b, before anything is reported: a decode that produced nothing yields a flawless
+    # all-zero metrics object, which reads as a score rather than as an absence.
+    verify_decode(predictions, targets, width=width)
 
     metrics = top_k_accuracy(predictions, targets)
+    metrics.verdict_counts = dict(verdicts)
+    metrics.catalogue = catalogue_name
     logger.info("retrosynthesis %s: %s", split, metrics)
     return metrics
 

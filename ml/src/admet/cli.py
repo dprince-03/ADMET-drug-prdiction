@@ -829,19 +829,104 @@ def feasibility_evaluate(
     split: str = typer.Option("test", "--split"),
     width: int = typer.Option(10, "--width"),
     limit: int = typer.Option(500, "--limit", help="Products to decode. 0 means all."),
+    out: Path = typer.Option(
+        Path("results/feasibility_topk.parquet"),
+        "--out",
+        help="Where the result row is written. A terminal buffer is not a result.",
+    ),
+    building_blocks: Path = typer.Option(
+        None,
+        "--building-blocks",
+        help=(
+            "Catalogue for the `feasible` bucket. Without one nothing is purchasable and every "
+            "parsing candidate is `one_step_short` by construction."
+        ),
+    ),
+    exclude_products: Path = typer.Option(
+        None,
+        "--exclude-products",
+        help=(
+            "A one-column file of product SMILES to drop before decoding -- the contaminated "
+            "products under the canonical partition. See docs/13-FEASIBILITY.md."
+        ),
+    ),
+    label: str = typer.Option("", "--label", help="A name for this row, e.g. the split rule."),
 ) -> None:
-    """Beam-decode and report top-k accuracy with the invalid-SMILES rate beside it."""
+    """Beam-decode and report top-k, the invalid-SMILES rate and the three-way verdict.
+
+    Exits non-zero if the decode produced nothing: an all-zero top-k over zero examples is an
+    absence of a measurement, not a score of zero (CLAUDE.md section 7b).
+    """
     _configure_logging()
+    import pandas as pd
+
+    from admet.feasibility.building_blocks import load_building_blocks
+    from admet.feasibility.eval import EmptyDecodeError
     from admet.feasibility.lit_module import RetrosynthesisModule
     from admet.feasibility.train import evaluate_retrosynthesis
     from admet.feasibility.vocab import ReactionVocab
+    from admet.training.artefacts import check_artefacts
+    from admet.training.loop import git_sha
+
+    catalogue: frozenset[str] | None = None
+    if building_blocks is not None:
+        catalogue = load_building_blocks(building_blocks)
+
+    excluded: frozenset[str] | None = None
+    if exclude_products is not None:
+        if exclude_products.suffix == ".parquet":
+            excluded = frozenset(str(v) for v in pd.read_parquet(exclude_products)["product"])
+        else:
+            excluded = frozenset(
+                stripped
+                for line in exclude_products.read_text(encoding="utf-8").splitlines()
+                if (stripped := line.strip())
+            )
+        typer.echo(f"excluding {len(excluded)} contaminated product(s)")
 
     vocabulary = ReactionVocab.load(vocab_path)
     module = RetrosynthesisModule.load_from_checkpoint(checkpoint, vocab=vocabulary)
-    metrics = evaluate_retrosynthesis(
-        module, reactions, split=split, width=width, limit=limit or None
-    )
+    try:
+        metrics = evaluate_retrosynthesis(
+            module,
+            reactions,
+            split=split,
+            width=width,
+            limit=limit or None,
+            building_blocks=catalogue,
+            catalogue_name=str(building_blocks) if building_blocks else None,
+            exclude_products=excluded,
+        )
+    except EmptyDecodeError as exc:
+        # No result file is written. Whatever waits on it keeps waiting, rather than proceeding
+        # over a structurally empty artefact that looks like a measurement.
+        typer.echo(f"decode produced nothing usable: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    row = {
+        "label": label or split,
+        "split": split,
+        "width": width,
+        "checkpoint": str(checkpoint),
+        "reactions": str(reactions),
+        "n_excluded": len(excluded) if excluded else 0,
+        "git_sha": git_sha(),
+        **metrics.as_dict(),
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame([row])
+    if out.is_file():
+        frame = pd.concat([pd.read_parquet(out), frame], ignore_index=True)
+    frame.to_parquet(out, index=False)
+
+    # The artefact, not the exit status. A parquet with no rows is as absent as no file.
+    check_artefacts({"the top-k result row": out}, context=f"admet feasibility evaluate {split}")
+    if pd.read_parquet(out).empty:
+        typer.echo(f"{out} was written with no rows", err=True)
+        raise typer.Exit(code=1)
+
     typer.echo(str(metrics))
+    typer.echo(f"wrote {out} ({len(frame)} row(s))")
 
 
 # ── export ────────────────────────────────────────────────────────────────────────

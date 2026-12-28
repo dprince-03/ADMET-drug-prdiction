@@ -94,8 +94,28 @@ def beam_search(
             candidates.sort(key=lambda item: item[1] / max(len(item[0]), 1) ** alpha, reverse=True)
             live = candidates[:width]
 
-            if len(finished) >= width:
-                break
+            # STOP ONLY WHEN NO LIVE HYPOTHESIS CAN STILL ENTER THE TOP-`width`.
+            #
+            # This used to be `if len(finished) >= width: break`, and that was wrong in a way that
+            # silently destroyed the result. The decoder emits <eos> as soon as ONE reactant looks
+            # like a complete answer, so ten short single-fragment hypotheses accumulate within a
+            # few steps and the search stopped there -- never exploring past the first reactant.
+            #
+            # Measured on the canonical test split before the fix: 77% of targets have two
+            # reactants, and only 12% of top-1 beams contained a `.` at all. Exact-match top-k was
+            # therefore 0.0000 at every k, for a model with 94% validation token accuracy. The
+            # beams were chemically correct and half an answer each.
+            #
+            # This is the bias `Beam.score` was written to prevent -- length normalisation exists
+            # precisely so the search does not prefer one-reactant answers -- defeated by the
+            # termination condition rather than by the ranking.
+            if len(finished) >= width and live:
+                kept = sorted((beam.score(alpha=alpha) for beam in finished), reverse=True)
+                best_live = max(
+                    logprob / max(len(tokens), 1) ** alpha for tokens, logprob, _, _ in live
+                )
+                if best_live <= kept[width - 1]:
+                    break
 
         if not finished:
             # Nothing reached <eos> within the budget. Returning the unterminated hypotheses
