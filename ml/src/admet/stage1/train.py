@@ -121,9 +121,7 @@ def train_stage1(
     if len(smiles) < 10:
         raise ValueError(f"stage-1 corpus has only {len(smiles)} molecules; nothing to learn")
 
-    module, dataset, vocab = _build(
-        objective, smiles, image_size=image_size, batch_size=batch_size
-    )
+    module, dataset, vocab = _build(objective, smiles, image_size=image_size, batch_size=batch_size)
 
     n_val = max(1, int(len(dataset) * VALIDATION_FRACTION))
     n_train = len(dataset) - n_val
@@ -135,9 +133,7 @@ def train_stage1(
     train_loader = loader_cls(
         train_set, batch_size=batch_size, shuffle=True, num_workers=num_workers, drop_last=True
     )
-    val_loader = loader_cls(
-        val_set, batch_size=batch_size, shuffle=False, num_workers=num_workers
-    )
+    val_loader = loader_cls(val_set, batch_size=batch_size, shuffle=False, num_workers=num_workers)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = ModelCheckpoint(
@@ -197,9 +193,7 @@ def train_stage1(
     return card
 
 
-def load_stage1_encoder(
-    module: Any, checkpoint: Path, *, branch: str, strict: bool = False
-) -> int:
+def load_stage1_encoder(module: Any, checkpoint: Path, *, branch: str, strict: bool = False) -> int:
     """Copy stage-1 encoder weights into a stage-2 module. Returns the number of tensors adopted.
 
     Non-strict by design. The stage-2 model is a different shape: it carries a head, a trunk and
@@ -223,7 +217,7 @@ def load_stage1_encoder(
     destination = target.state_dict()
     adopted: dict[str, torch.Tensor] = {}
     for name, tensor in source.items():
-        key = name[len(prefix):] if prefix and name.startswith(prefix) else name
+        key = name[len(prefix) :] if prefix and name.startswith(prefix) else name
         if key in destination and destination[key].shape == tensor.shape:
             adopted[key] = tensor
 

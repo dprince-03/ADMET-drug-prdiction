@@ -40,6 +40,7 @@ def canonicalise(smiles: str) -> str | None:
         return None
     return str(Chem.MolToSmiles(molecule))
 
+
 app = FastAPI(title="ADMET inference", version="0.1.0")
 
 
@@ -96,9 +97,7 @@ def reference_path() -> Path:
     return Path(os.environ.get("ADMET_REFERENCE", "artifacts/reference"))
 
 
-def load_applicability() -> tuple[
-    dict[str, dict[str, float]], dict[str, npt.NDArray[np.uint8]]
-]:
+def load_applicability() -> tuple[dict[str, dict[str, float]], dict[str, npt.NDArray[np.uint8]]]:
     """Read the calibrated thresholds and whatever reference sets are present.
 
     A missing file is not an error. The service is still useful without a domain verdict, and
@@ -178,8 +177,7 @@ def ready() -> dict[str, object]:
         return {
             "ready": False,
             "reason": (
-                f"no release loaded for MODEL_VERSION={model_version()!r} "
-                f"under {artifacts_root()}"
+                f"no release loaded for MODEL_VERSION={model_version()!r} under {artifacts_root()}"
             ),
         }
     return {

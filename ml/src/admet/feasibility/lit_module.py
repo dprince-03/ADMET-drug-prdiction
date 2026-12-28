@@ -46,9 +46,7 @@ class RetrosynthesisModule(pl.LightningModule):
             dropout=dropout,
             pad_id=vocab.pad_id,
         )
-        self.loss = nn.CrossEntropyLoss(
-            ignore_index=vocab.pad_id, label_smoothing=label_smoothing
-        )
+        self.loss = nn.CrossEntropyLoss(ignore_index=vocab.pad_id, label_smoothing=label_smoothing)
         self.warmup_steps = warmup_steps
         self.learning_rate = learning_rate
         self.weight_decay = weight_decay

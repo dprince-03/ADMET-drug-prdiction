@@ -110,8 +110,6 @@ def test_over_half_the_cells_route_so_the_gate_is_not_broadly_degenerate() -> No
     if not rows:
         pytest.skip("no gate diagnostics")
     routing = sum(1 for c in rows if c["verdict"] == "ROUTING")
-    near_constant = sum(
-        1 for c in rows if c["verdict"] in {"PINNED OPEN", "PINNED SHUT"}
-    )
+    near_constant = sum(1 for c in rows if c["verdict"] in {"PINNED OPEN", "PINNED SHUT"})
     assert routing > len(rows) / 2, f"{routing} of {len(rows)} routing"
     assert near_constant < routing

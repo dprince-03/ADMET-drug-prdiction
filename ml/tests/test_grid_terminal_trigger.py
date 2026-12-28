@@ -240,9 +240,14 @@ def test_a_config_whose_every_endpoint_failed_does_not_report_success(tmp_path: 
     results.mkdir()
     done = subprocess.run(
         [
-            "bash", str(_GRID), "--jobs", "1",
-            "--endpoints-file", str(endpoints),
-            "--results-dir", str(results),
+            "bash",
+            str(_GRID),
+            "--jobs",
+            "1",
+            "--endpoints-file",
+            str(endpoints),
+            "--results-dir",
+            str(results),
             "gnn_lstm",
         ],
         capture_output=True,
@@ -314,7 +319,6 @@ def test_the_eight_endpoints_are_the_pre_registered_selection() -> None:
     assert totals.max() / totals.min() > 20
 
 
-
 def _run_with_stub_runner(tmp_path: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
     """Drive run_grid.sh with a runner that just succeeds.
 
@@ -338,9 +342,14 @@ def _run_with_stub_runner(tmp_path: Path) -> tuple[subprocess.CompletedProcess[s
     }
     done = subprocess.run(
         [
-            "bash", str(_GRID), "--jobs", "1",
-            "--endpoints-file", str(endpoints),
-            "--results-dir", str(results),
+            "bash",
+            str(_GRID),
+            "--jobs",
+            "1",
+            "--endpoints-file",
+            str(endpoints),
+            "--results-dir",
+            str(results),
             "fakemodel",
         ],
         capture_output=True,

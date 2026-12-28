@@ -68,9 +68,7 @@ def compute(smiles: str) -> DrugLikeness:
     acceptors = Lipinski.NumHAcceptors(molecule)
 
     # Lipinski's rule of five: each breach counts one violation, four possible.
-    violations = sum(
-        (weight > 500.0, logp > 5.0, donors > 5, acceptors > 10)
-    )
+    violations = sum((weight > 500.0, logp > 5.0, donors > 5, acceptors > 10))
 
     return DrugLikeness(
         qed=float(QED.qed(molecule)),

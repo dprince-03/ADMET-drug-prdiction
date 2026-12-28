@@ -122,6 +122,7 @@ def _guard() -> Any:
     spec.loader.exec_module(module)
     return module
 
+
 # ---- pre-registered, 2026-12-27. Do not change these to fit a result. ----------------------
 MATERIAL_EFFECT = 0.5
 # THE CONSISTENCY ROUTE, added 2026-12-27 after dili landed. This project's strongest result is a
@@ -286,9 +287,7 @@ def verdict(
     # Reported, not obeyed: the guard's verdict is informative about what the gate did, and its
     # criteria can fail correct behaviour, so it does not decide what counts.
     health = {name: gate_health(fusion, name) for name in held_out}
-    unhealthy = sorted(
-        name for name, h in health.items() if h.get("checked") and not h["healthy"]
-    )
+    unhealthy = sorted(name for name, h in health.items() if h.get("checked") and not h["healthy"])
     usable = [b["effect"] for b in complete.values() if b["effect"] == b["effect"]]
     mean_effect = statistics.mean(usable) if usable else float("nan")
     improved = sum(1 for e in usable if e > 0)
@@ -402,9 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fusion", type=Path, default=None)
     parser.add_argument("--baseline", type=Path, default=None)
     parser.add_argument("--baseline-model", default="dnn")
-    parser.add_argument(
-        "--selection", type=Path, default=Path("configs/sweep/architecture_8.yaml")
-    )
+    parser.add_argument("--selection", type=Path, default=Path("configs/sweep/architecture_8.yaml"))
     parser.add_argument(
         "--check-only",
         action="store_true",
@@ -441,9 +438,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"baseline : {baseline_path}  model={args.baseline_model} ({len(baseline)} rows)")
     print(f"excluded : {measurements['excluded']} (the endpoint the gate was built on)")
     print()
-    print(
-        f"{'endpoint':32s} {'metric':9s} {'raw':>9s} {'pooled sd':>10s} {'effect':>9s}  gate"
-    )
+    print(f"{'endpoint':32s} {'metric':9s} {'raw':>9s} {'pooled sd':>10s} {'effect':>9s}  gate")
     for name in measurements["held_out"]:
         body = measurements["rows"].get(name)
         if body is None:
@@ -463,13 +458,19 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("PRIMARY FIGURE -- standardised, tuning endpoint excluded")
     print(f"  endpoints   : {measurements['n']} of {len(measurements['held_out'])}")
-    print(f"  MAGNITUDE   : mean {measurements['mean_effect']:+.2f} sd  "
-          f"(material >= {MATERIAL_EFFECT})")
-    print(f"  CONSISTENCY : positive on {measurements['positive']}/{measurements['n']}  "
-          f"(all positive + mean >= {CONSISTENCY_MIN_MEAN} is the second route)")
+    print(
+        f"  MAGNITUDE   : mean {measurements['mean_effect']:+.2f} sd  "
+        f"(material >= {MATERIAL_EFFECT})"
+    )
+    print(
+        f"  CONSISTENCY : positive on {measurements['positive']}/{measurements['n']}  "
+        f"(all positive + mean >= {CONSISTENCY_MIN_MEAN} is the second route)"
+    )
     harmful = measurements.get("harmful") or []
-    print(f"  HARM        : materially worse on {len(harmful)}"
-          f"{' -- ' + ', '.join(harmful) if harmful else ''}")
+    print(
+        f"  HARM        : materially worse on {len(harmful)}"
+        f"{' -- ' + ', '.join(harmful) if harmful else ''}"
+    )
     row = measurements["tuning_endpoint_row"]
     if row is not None:
         print(f"  for contrast, {TUNING_ENDPOINT} alone: {row['effect']:+.2f} sd (NOT averaged in)")

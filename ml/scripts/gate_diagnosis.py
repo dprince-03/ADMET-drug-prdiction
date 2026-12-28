@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     kinds = ["HELD", "PINNED OPEN", "PINNED SHUT", "NARROW", "MOSTLY SHUT", "ROUTING"]
     header = "  ".join(f"{k.split()[0][:5]:>5s}" if " " not in k else f"{k[:5]:>5s}" for k in kinds)
     print(f"  {'endpoint':30s} {header}   held seeds")
-    for dataset in sorted({str(c['dataset']) for c in rows}):
+    for dataset in sorted({str(c["dataset"]) for c in rows}):
         mine = [c for c in rows if c["dataset"] == dataset]
         count = Counter(str(c["verdict"]) for c in mine)
         held_seeds = sorted({int(c["seed"]) for c in mine if c["verdict"] == "HELD"})

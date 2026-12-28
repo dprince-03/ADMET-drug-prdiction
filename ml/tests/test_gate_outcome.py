@@ -340,9 +340,7 @@ def test_a_single_endpoint_cannot_judge_the_warmup() -> None:
 
 def test_the_warmup_is_free_when_the_collapse_goes_and_the_score_holds() -> None:
     """The honest expected outcome: it fixes the tail and does not move the mean."""
-    got, _, _ = outcome.warmup_verdict(
-        _arm(_four(0.80), collapsed_seeds=(2,)), _arm(_four(0.80))
-    )
+    got, _, _ = outcome.warmup_verdict(_arm(_four(0.80), collapsed_seeds=(2,)), _arm(_four(0.80)))
     assert got == "FREE"
 
 

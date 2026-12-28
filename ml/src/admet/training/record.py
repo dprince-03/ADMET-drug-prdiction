@@ -37,9 +37,20 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 HISTORY_COLUMNS = (
-    "run_id", "dataset", "config", "regime", "seed", "epoch",
-    "train_loss", "val_loss", "train_metric", "val_metric", "metric_name",
-    "lr", "grad_norm", "epoch_time_s",
+    "run_id",
+    "dataset",
+    "config",
+    "regime",
+    "seed",
+    "epoch",
+    "train_loss",
+    "val_loss",
+    "train_metric",
+    "val_metric",
+    "metric_name",
+    "lr",
+    "grad_norm",
+    "epoch_time_s",
 )
 
 

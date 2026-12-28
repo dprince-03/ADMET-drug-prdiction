@@ -34,7 +34,10 @@ class _ToyGatedModule(L.LightningModule):
     def __init__(self, gate_warmup_epochs: int = WARMUP) -> None:
         super().__init__()
         self.fusion = GatedFusion(
-            dims={"gnn": 8, "lstm": 8}, trunk_hidden=16, out_dim=8, gate_warmup_epochs=gate_warmup_epochs
+            dims={"gnn": 8, "lstm": 8},
+            trunk_hidden=16,
+            out_dim=8,
+            gate_warmup_epochs=gate_warmup_epochs,
         )
         self.head = torch.nn.Linear(8, 1)
         self.gate_by_epoch: dict[int, float] = {}

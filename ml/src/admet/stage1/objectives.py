@@ -47,8 +47,12 @@ class MaskedAtomPretrainer(L.LightningModule):
         super().__init__()
         self.save_hyperparameters()
         self.encoder = GINEEncoder(
-            node_dim=node_dim, edge_dim=edge_dim, layers=layers, hidden=hidden,
-            out_dim=out_dim, dropout=dropout,
+            node_dim=node_dim,
+            edge_dim=edge_dim,
+            layers=layers,
+            hidden=hidden,
+            out_dim=out_dim,
+            dropout=dropout,
         )
         # Predicts from per-atom states, so the readout the encoder uses for graph-level output is
         # bypassed: pooling to one vector would discard exactly the per-atom detail being asked for.
@@ -124,9 +128,7 @@ class SmilesLanguageModel(L.LightningModule):
         # Predict token t+1 from everything up to t.
         logits = self(ids[:, :-1])
         targets = ids[:, 1:]
-        loss: torch.Tensor = self.loss(
-            logits.reshape(-1, logits.shape[-1]), targets.reshape(-1)
-        )
+        loss: torch.Tensor = self.loss(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1))
         return loss
 
     def training_step(self, batch: dict[str, torch.Tensor], batch_idx: int) -> torch.Tensor:  # noqa: ARG002
@@ -182,9 +184,7 @@ class ContrastiveImagePretrainer(L.LightningModule):
         self.save_hyperparameters()
         if temperature <= 0:
             raise ValueError(f"temperature must be positive, got {temperature}")
-        self.encoder = ImageEncoder(
-            in_channels=in_channels, out_dim=out_dim, dropout=dropout
-        )
+        self.encoder = ImageEncoder(in_channels=in_channels, out_dim=out_dim, dropout=dropout)
         # Contrastive loss is applied in a projected space and the projection is then thrown away:
         # the representation one layer back transfers better, which is the standard finding.
         self.projection = nn.Sequential(

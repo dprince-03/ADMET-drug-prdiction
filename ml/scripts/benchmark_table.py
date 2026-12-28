@@ -77,11 +77,7 @@ def eligible_models(frame: pd.DataFrame, endpoints: list[str]) -> list[str]:
     """
     out = []
     for model, group in frame.groupby("model"):
-        done = {
-            str(name)
-            for name, rows in group.groupby("dataset")
-            if len(rows) >= SEEDS_REQUIRED
-        }
+        done = {str(name) for name, rows in group.groupby("dataset") if len(rows) >= SEEDS_REQUIRED}
         if set(endpoints) <= done:
             out.append(str(model))
     return sorted(out)
@@ -328,9 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"eligible : {', '.join(eligible)}")
     ours = best_per_endpoint(frame[frame["model"].isin(eligible)])
-    per_model = {
-        model: best_per_endpoint(frame[frame["model"] == model]) for model in eligible
-    }
+    per_model = {model: best_per_endpoint(frame[frame["model"] == model]) for model in eligible}
     table, counts = build(published, ours, per_model)
     counts["eligible"] = ", ".join(eligible)
     text = document(table, counts, source)

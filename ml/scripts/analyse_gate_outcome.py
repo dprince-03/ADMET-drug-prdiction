@@ -398,8 +398,7 @@ def warmup_verdict(
     reasons = [
         f"failing cells {before_stats['failing_fraction']:.0%} -> "
         f"{after_stats['failing_fraction']:.0%}",
-        f"mean standardised effect {mean_effect:+.2f} sd "
-        f"(material at +/-{WARMUP_MATERIAL_EFFECT})",
+        f"mean standardised effect {mean_effect:+.2f} sd (material at +/-{WARMUP_MATERIAL_EFFECT})",
     ]
     if not collapse_fell:
         reasons.append("the warmup did not reduce the collapse it was added to prevent")

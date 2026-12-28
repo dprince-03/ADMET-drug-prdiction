@@ -73,9 +73,7 @@ def top_k_accuracy(
     top-5 the deployed system cannot deliver.
     """
     if len(predictions) != len(targets):
-        raise ValueError(
-            f"{len(predictions)} prediction lists for {len(targets)} targets"
-        )
+        raise ValueError(f"{len(predictions)} prediction lists for {len(targets)} targets")
 
     RDLogger.DisableLog("rdApp.*")
     hits = dict.fromkeys(ks, 0)

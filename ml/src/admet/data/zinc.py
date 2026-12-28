@@ -162,7 +162,9 @@ def test_split_keys(processed_dir: Path) -> set[str]:
         if "inchikey" not in test.columns:
             raise ValueError(f"{path} has no inchikey column; re-run `admet data prepare`")
         keys.update(str(value) for value in test["inchikey"].dropna())
-    logger.info("collected %d distinct test-split InChIKeys from %d endpoints", len(keys), len(files))
+    logger.info(
+        "collected %d distinct test-split InChIKeys from %d endpoints", len(keys), len(files)
+    )
     return keys
 
 

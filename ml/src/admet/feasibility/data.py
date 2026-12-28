@@ -39,8 +39,7 @@ MAX_REACTANTS = 2
 MAX_TOKENS = 150
 
 SOURCE_URL = (
-    "https://raw.githubusercontent.com/connorcoley/retrosim/master/"
-    "retrosim/data/data_processed.csv"
+    "https://raw.githubusercontent.com/connorcoley/retrosim/master/retrosim/data/data_processed.csv"
 )
 
 KNOWN_SHA256 = "7c24efb48d83469fde75ac2495d9d2b3e51017855d88df445bbc23aa135cb845"

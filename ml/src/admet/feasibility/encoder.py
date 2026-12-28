@@ -54,9 +54,7 @@ class ReactionEncoder(nn.Module):
             embedded, lengths.clamp(min=1).cpu(), batch_first=True, enforce_sorted=False
         )
         output, (hidden, cell) = self.lstm(packed)
-        states, _ = pad_packed_sequence(
-            output, batch_first=True, total_length=int(tokens.size(1))
-        )
+        states, _ = pad_packed_sequence(output, batch_first=True, total_length=int(tokens.size(1)))
 
         # (layers*2, batch, hidden) -> per-layer concatenation of the two directions.
         def _bridge(state: Tensor, projection: nn.Linear) -> Tensor:

@@ -267,9 +267,7 @@ def test_the_consistency_route_did_not_fire_and_the_argument_for_it_stays_withdr
     fusion = pd.read_parquet(record)
     baseline_all = pd.read_parquet(baseline_path)
     baseline = baseline_all[baseline_all["model"] == "dnn"]
-    names = fv.selection(
-        Path(__file__).resolve().parents[1] / "configs/sweep/architecture_8.yaml"
-    )
+    names = fv.selection(Path(__file__).resolve().parents[1] / "configs/sweep/architecture_8.yaml")
     _outcome, reasons, measurements = fv.verdict(fusion, baseline, names)
 
     if measurements["n"] < fv.MIN_ENDPOINTS_TO_DECIDE:

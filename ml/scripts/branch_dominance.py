@@ -78,9 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     rows = gd.cells(fusion)  # type: ignore[attr-defined]
 
     # Which runs had a gate that was actually released, and how open was descriptors?
-    held_runs = {
-        (c["dataset"], c["seed"]) for c in rows if c["verdict"] == "HELD"
-    }
+    held_runs = {(c["dataset"], c["seed"]) for c in rows if c["verdict"] == "HELD"}
     desc_open: dict[str, list[float]] = {}
     for c in rows:
         if c["path"] == "descriptors" and (c["dataset"], c["seed"]) not in held_runs:

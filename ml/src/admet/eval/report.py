@@ -171,9 +171,7 @@ def markdown_table(frame: pd.DataFrame, *, title: str) -> str:
         else:
             model_cell = f"{row['mean']:.4f} ± {row['std']:.4f} (n={int(row['seeds'])})"
 
-        control_cell = (
-            "—" if pd.isna(row.get("baseline_mean")) else f"{row['baseline_mean']:.4f}"
-        )
+        control_cell = "—" if pd.isna(row.get("baseline_mean")) else f"{row['baseline_mean']:.4f}"
 
         verdict = row.get("wins")
         if verdict is None or pd.isna(verdict):
@@ -187,9 +185,7 @@ def markdown_table(frame: pd.DataFrame, *, title: str) -> str:
             else:
                 losses += 1
 
-        lines.append(
-            f"| {dataset} | {metric} | {model_cell} | {control_cell} | {delta} | {mark} |"
-        )
+        lines.append(f"| {dataset} | {metric} | {model_cell} | {control_cell} | {delta} | {mark} |")
 
     lines.extend(
         [

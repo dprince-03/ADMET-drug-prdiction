@@ -71,9 +71,7 @@ def select_per_endpoint(
         if model is None:
             # Best configuration for this endpoint, by mean across seeds.
             by_model = group.groupby("model")["test_score"].mean()
-            best = (
-                by_model.idxmin() if direction(metric) == "minimise" else by_model.idxmax()
-            )
+            best = by_model.idxmin() if direction(metric) == "minimise" else by_model.idxmax()
             group = group[group["model"] == best]
 
         scores = group["test_score"].to_numpy(dtype=float)

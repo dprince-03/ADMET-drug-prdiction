@@ -88,9 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         print(error, file=sys.stderr)
         return 1
     if summary.empty:
-        print(
-            f"no endpoint has {args.seeds} seeds for every one of {args.models}", file=sys.stderr
-        )
+        print(f"no endpoint has {args.seeds} seeds for every one of {args.models}", file=sys.stderr)
         return 1
 
     table, wins = markdown(summary, args.models)

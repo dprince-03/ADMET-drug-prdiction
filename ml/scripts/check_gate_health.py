@@ -219,11 +219,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nNOTE: the {pinned[0]} global gate sits at an extreme. One path can legitimately")
         print("do that if the endpoint does not need that branch. Worth a look, not a fault.")
     if failing:
-        print(f"\nNOTE: {len(failing)}/{cells} cell(s) below the per-sample bar, under the "
-              f"{MAX_FAILING_CELLS:.0%} halt line:")
+        print(
+            f"\nNOTE: {len(failing)}/{cells} cell(s) below the per-sample bar, under the "
+            f"{MAX_FAILING_CELLS:.0%} halt line:"
+        )
         for reason in failing:
             print(f"  - {reason}")
-        print("Reported rather than halted: one bad seed in five is a seed, not a parameterisation.")
+        print(
+            "Reported rather than halted: one bad seed in five is a seed, not a parameterisation."
+        )
     print("\nPASS -- the per-sample gate routes and the global gate has trained. Continue.")
     return 0
 
