@@ -1979,3 +1979,270 @@ The rule it generalises is in CLAUDE.md: new code ships with a test that *runs* 
 not one that imports it. Six things in this repository existed without ever executing — the CV
 folds, `select_epoch`, `eval/report.py`, the gate heatmap, `eval ablation` and the `__main__`
 guard. Coverage caught some. An execution test would have caught all six.
+
+---
+
+# Feasibility: one-step retrosynthesis top-k on USPTO-50k
+
+## Read this first: every number below would have been 0.0000, and four gates said the code was fine
+
+The strongest evidence in this repository for why [CLAUDE.md §7 and §7b](../CLAUDE.md) exist is not
+an argument. It is this:
+
+| | |
+|---|---|
+| the defect | `beam_search` stopped on `len(finished) >= width` |
+| what it did | the decoder emits `<eos>` as soon as **one** reactant looks like a complete answer, so ten short single-fragment hypotheses accumulated within a few steps and the search stopped there — never exploring past the first reactant |
+| the consequence | **77% of USPTO-50k targets have two reactants**, so exact-match top-k was *arithmetically impossible* for three quarters of the split |
+| the model | **fine.** 94% validation token accuracy, 0.8720 validation loss |
+| what the gates said | `ruff` clean, `mypy` clean, unit tests passing, and the beams were *chemically correct* — just half an answer each |
+| measured, same checkpoint | top-1 **0.0000 → 0.2917**, top-10 **0.0000 → 0.5833**, invalid rate **0.650 → 0.160**, top-1 beams containing a `.` **12% → 65%** |
+
+Three details make this worth putting above the results rather than in a changelog.
+
+**It was invisible to every kind of test the repository had.** Not a type error, not a lint
+violation, not a wrong return value — `beam_search` returned exactly what its signature promised.
+The defect was in **when the loop stopped**, which no import-and-assert test can observe. §7's
+question answers it exactly: delete the body of the stopping condition and nothing fails for weeks.
+
+**It defeated its own safeguard.** `Beam.score` applies length normalisation *precisely* so the
+search does not prefer one-reactant answers, and its docstring says so in those words. The ranking
+was correct. The termination condition overrode it and threw the answer away. A safeguard one layer
+away from the thing that defeats it is not a safeguard.
+
+**It surfaced only because §7b forced the command to complete.** `admet feasibility evaluate` wrote
+no result file — it printed to stdout and exited 0 — so the command had never been run to
+completion and `beam.py`'s stopping rule had never executed against a real decoder. And
+`top_k_accuracy([], [])` returns, verified by running it, `top-1 0.0000 | … | invalid 0.0000 (n=0)`
+with exit status 0: **a perfect validity score for decoding nothing.** Making the command write and
+verify an artefact is the only reason the zero became visible. The rule found the bug; review did
+not.
+
+### And the fix went all the way, which was checked rather than assumed
+
+A 12% → 65% correction is large enough that "large" and "complete" needed separating — roughly 12
+points of targets still receive a single-fragment top-1 against a multi-fragment reference, which
+is the old bug's exact symptom. One observable distinguishes the causes: for those residual cases,
+does a multi-fragment candidate appear *anywhere* in the beam? Measured over 800 products by
+`ml/scripts/beam_fragment_audit.py` (`test_a_beam_that_reaches_multi_fragment_answers_is_a_ranking_problem`):
+
+| | count | share |
+|---|---:|---:|
+| residual: multi-fragment reference, single-fragment top-1 | 108 / 800 | 13.5% |
+| **… with a multi-fragment candidate elsewhere in the beam** | **104 / 108** | **96.3%** |
+| … with the *gold* answer somewhere in the beam | 31 / 108 | 28.7% |
+
+**The search reaches two-fragment answers and ranks a one-fragment answer above them.** That is a
+ranking property — length-normalisation's `alpha`, or the model's own probabilities — not a
+truncation one. Corroborated independently: every beam returned the full width of 10 (`min 10`),
+which the old rule could not do. So **29.9% is not a decoder artefact.**
+
+![the beam-termination fix, and the residual audit](../ml/results/figures/feasibility_beam_fix.png)
+
+It also bounds the remaining headroom. The gold answer sits in the beam below rank 1 in 31 of 800
+cases, so perfectly re-ranking this failure mode would add at most **~3.9 points** of top-1 — short
+of the 7.4 needed to reach the weakest published baseline. Re-ranking is not where the gap lives.
+
+---
+
+
+**Run 2026-12-28.** Model: 25.0M-parameter LSTM seq2seq, trained from scratch on the canonical
+USPTO-50k partition, best epoch 20 of 31, validation loss 0.8720, no pretraining, no data
+augmentation, no reaction-class input, beam width 10.
+
+## The training run, which the previous one left no trace of
+
+![feasibility training curve](../ml/results/figures/feasibility_training.png)
+
+Best epoch 20, validation loss 0.8720, early stopping at epoch 30 (`epochs_run` 31 = 20 + patience
+10 + 1). The curve is here because the *previous* feasibility run produced none:
+`pl.Trainer(logger=False)` with `save_top_k=1` meant a single checkpoint filename was the entire
+surviving trace, so "where did training stop" could only be answered by callback arithmetic.
+
+It also settles a question that arithmetic could only infer. The premise that training stopped
+while validation loss was "still falling from 0.9182" is visibly wrong: the curve flat-lines from
+roughly epoch 15 and ticks **up** after 20. Epoch 20 is the *best* epoch, not the stopping epoch,
+and the ten epochs that follow it are the patience window elapsing.
+
+---
+
+## The headline, and it is a loss
+
+**Top-1 29.9%.** That is **7.4 points below the weakest published baseline in the comparable
+setting** and 23.0 below the best. Reported as a loss, per CLAUDE.md §4.
+
+| method | family | top-1 | top-3 | top-5 | top-10 |
+|---|---|---:|---:|---:|---:|
+| **ours — LSTM seq2seq, from scratch** | **seq2seq on SMILES** | **29.9** | **46.6** | **52.9** | **59.8** |
+| retrosim (Coley et al. 2017) | similarity-based template retrieval | 37.3 | 54.7 | 63.3 | 74.1 |
+| transformer (Karpov et al. 2019) | transformer on SMILES | 37.9 | 57.3 | 62.7 | — |
+| AutoSynRoute (Lin et al. 2020) | transformer + MCTS | 43.1 | 64.6 | 71.8 | 78.7 |
+| SCROP (Zheng et al. 2020) | transformer + syntax corrector | 43.7 | 60.0 | 65.2 | 68.7 |
+| neuralsym (Segler & Waller 2017) | template classifier | 44.4 | 65.3 | 72.4 | 78.9 |
+| GET (Mao et al. 2021) | graph-enhanced transformer | 44.9 | 58.8 | 62.4 | 65.9 |
+| Tied Transformer (Kim et al. 2021) | transformer, tied encoder/decoder | 47.1 | 67.2 | 73.5 | 78.5 |
+| Graph2SMILES D-GAT (Tu & Coley 2021) | graph-to-sequence | 51.2 | 66.3 | 70.4 | 73.9 |
+| GLN (Dai et al. 2019) | template + conditional graph logic | 52.5 | 69.0 | 75.6 | 83.7 |
+| Graph2SMILES D-GCN (Tu & Coley 2021) | graph-to-sequence | 52.9 | 66.5 | 70.0 | 72.9 |
+
+![top-k against published baselines](../ml/results/figures/feasibility_topk.png)
+
+All baselines are the **reaction-class-unknown** setting, and every figure was extracted locally
+from the paper PDF — see `ml/results/uspto50k_published_baselines.json` and "Provenance" below.
+
+This is the result [13-FEASIBILITY §7](13-FEASIBILITY.md) predicted in advance: *"a from-scratch
+LSTM with no pretraining and no data augmentation will land lower still … a top-1 in the low tens
+of percent with a top-10 substantially higher is a normal, reportable result for this setup."*
+29.9 → 59.8 is exactly that shape. The deliverable was a feasibility **flag with a stated
+accuracy**, and the stated accuracy is this one.
+
+Top-1 29.9% is also far below the ~60% leak tripwire, so nothing here needs a leak investigation.
+That bar was set to catch a result that is too good; this one has the opposite problem.
+
+## The comparison that inverts: our nearest architectural relative is not a valid comparator
+
+The obvious baseline for an LSTM seq2seq is Liu et al. 2017, the LSTM seq2seq. Its widely-quoted
+~37% top-1 is **not comparable to ours**, for two independent reasons, both read out of the paper:
+
+- **It is given the reaction class.** The paper builds its source sequence *"with a reaction type
+  token prepended to the sequence"*, at training **and** at test time. GLN's Table 3 lists
+  `seq2seq[10]` at 37.4 only in the *class-given* panel; the class-unknown panel has no seq2seq
+  row at all. Our model receives no class token.
+- **It is a different split.** Liu et al. split their own differently-preprocessed corpus 8:1:1 —
+  they fragment multi-product reactions and drop trivial products — not the retrosim partition.
+  Their own Table 2 reports seq2seq 34.1 / 51.1 / 56.5 / 62.0 on that split.
+
+So the most *apparently* comparable number in the literature is the least comparable one available,
+and the one a reader is most likely to reach for. Stated here before anyone reaches for it.
+
+The honest nearest comparator in the class-unknown setting is **transformer (Karpov et al. 2019)
+at 37.9**, a different architecture, or **retrosim at 37.3**, not a neural model at all.
+
+## Does the canonical partition's train/test overlap matter? No — measured two ways, one decisive
+
+[ADR-0015](adr/0015-canonical-uspto-split-and-section-1b-scope.md) records the cost of adopting
+the published partition: 20 test products (0.40% of 4,939 distinct; 33 at the connectivity layer)
+also appear as training products, against zero under the project's own `product_hash` rule.
+
+Four runs, all on the same beam width and the same decode path:
+
+| run | partition | catalogue | n | excluded | top-1 | top-3 | top-5 | top-10 | invalid |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `canonical` | published | none | 4,907 | 33 | 29.896 | 46.546 | 52.945 | 59.833 | 9.46% |
+| `canonical_catalogued` | published | ZINC stand-in | 4,907 | 33 | 29.896 | 46.546 | 52.945 | 59.833 | 9.46% |
+| `canonical_unexcluded` | published | none | 4,940 | 0 | 29.879 | 46.619 | 53.036 | 59.879 | 9.41% |
+| `product_hash` | leakage-free by construction | none | 4,979 | 19 | 30.006 | 45.652 | 52.079 | 58.004 | 10.59% |
+
+**The decisive comparison is rows 1 and 3** — the same checkpoint, the same split, the same decode,
+differing only in whether the 33 overlapping products are scored. Including them changes top-1 by
+**0.018 percentage points, downward** (29.879 against 29.896). The products the model saw in
+training are answered no better than the rest, and marginally worse.
+
+That is a direct measurement, not an inference: no second model, no run-to-run variation, nothing
+to confound it. The reason it comes out this way is visible in how the overlap was defined — most
+of it is at the **connectivity** layer (20 exact keys, 33 by skeleton), and a different
+stereoisomer or salt form appearing in training does not hand the decoder the exact answer *string*
+that top-k requires.
+
+The weaker, earlier comparison agrees: `canonical` and `product_hash` differ by 0.11 points on
+top-1, with `product_hash` the higher of the two. If the overlap were inflating the canonical
+figure it would be higher, not lower. But those are **two different models**, each trained on its
+own partition, so that comparison bounds partition-plus-run-variation rather than isolating the
+overlap. It is reported second because it is the weaker evidence, even though it was measured first.
+
+**Which figure is the one to compare against published baselines?** `canonical_unexcluded`, 29.879.
+Published baselines are scored on the full 5,007-row test set with the overlap included, so that
+is the like-for-like number. It differs from the exclusion-corrected figure by less than the third
+decimal place, so the choice changes nothing — which is the point of measuring it rather than
+arguing about it.
+
+Rows 1 and 2 are **bit-identical on every top-k and on the invalid rate**. They differ only in the
+catalogue, which affects verdict bucketing and never the decode, so identity is the correct result
+and a free determinism check on the decode path.
+
+## The `feasible` verdict is unreachable, and the cause is the catalogue, not the model
+
+| verdict | `canonical_catalogued`, n=4,907 | share |
+|---|---:|---:|
+| `feasible` | 9 | 0.18% |
+| `one_step_short` | 4,885 | 99.55% |
+| `unknown` | 13 | 0.26% |
+
+The pre-registered `unknown` bar is met with room to spare: 0.26% against a 30% ship threshold.
+The other two buckets are the problem.
+
+**`feasible` requires every fragment of a candidate to be in the building-block catalogue**, which
+is a property of the catalogue as much as of the model. A near-zero rate therefore has two possible
+causes calling for opposite responses — the model proposing routes from unstockable material, or
+the catalogue not containing the kind of molecule any correct answer would name. Separating them
+needs no model at all: score the **recorded** reactants, the known-correct answer, and see whether
+they would be called `feasible`.
+
+Measured by `ml/scripts/catalogue_ceiling.py`, recorded in `ml/results/catalogue_ceiling.json`
+(`test_a_catalogue_that_misses_the_truth_is_unreachable`):
+
+| | |
+|---|---:|
+| catalogue size | 249,413 molecules |
+| true reactant **fragments** present in it | 6 of 3,415 (**0.2%**) |
+| true reactant **sets** wholly present | **0 of 2,000 (0.0%)** |
+
+**A perfect prediction is bucketed `one_step_short` in 2,000 cases out of 2,000.** The ceiling is
+the catalogue's, and no model can raise it. The 9 `feasible` verdicts are cases where the model
+proposed something *simpler* than the recorded truth that happened to be in ZINC — not evidence
+about purchasability.
+
+![verdict distribution and the catalogue ceiling](../ml/results/figures/feasibility_verdict.png)
+
+The cause is a category error in the stand-in, which `from_zinc_corpus` announces on load: ZINC is
+a **screening library** — drug-like molecules you would assay — where a reagent catalogue holds the
+simple material you build *from*: Boc anhydride, aryl halides, amines. Different chemical space.
+
+This is what the pre-registration anticipated when it declared, before any number was seen, that
+"with `from_zinc_corpus` as stand-in the absolute `feasible` rate is not reportable as
+purchasability". The measurement goes further than the caveat: the bucket is not merely
+unreportable, it is **degenerate**, so the three-way verdict of
+[13-FEASIBILITY §6](13-FEASIBILITY.md) is two-way in production until a real reagent catalogue is
+wired in. That is a configuration gap with a known fix, not a model failure, and it is the single
+highest-value next change to the feasibility subsystem.
+
+## Provenance of the baselines, which is the part most likely to be wrong
+
+Every published figure above was fetched as a PDF and extracted **locally** with `pdftotext` by
+this repository. None came from a leaderboard page, a GitHub README, a survey table, or a
+model-written summary of a web page.
+
+That discipline is not pedantry here. A subagent dispatched to read the same three papers returned
+figures it correctly flagged as coming from *"a model-extracted summary of the second half of each
+HTML page, not verbatim text"*. Those figures turned out to be right — but this project has already
+recorded, at a cost, that **the answer to "do not trust a transcription" cannot be another
+transcription**, and a relayed number that happens to be correct is still an unverified number.
+Extracting locally also produced the class-given/class-unknown finding above, which the summary had
+reported as a footnote and which turns out to decide the whole comparison.
+
+The split sizes **40,008 / 5,001 / 5,007** are confirmed from GLN's Table 1, read from the locally
+extracted PDF. They had entered this repository from recollection, corroborated only by an
+unattributed mirror. GLN also states verbatim: *"We use exactly the same training/validation/test
+splits as Coley et al. [8]"* — Coley et al. being retrosim, the distribution this repo pins by
+SHA-256. The provenance chain now terminates in a paper, not a README.
+
+## Invalid SMILES rate: 9.46%
+
+[13-FEASIBILITY §7](13-FEASIBILITY.md) calls this "the metric people omit". 9.46% of beam outputs
+fail RDKit parsing.
+
+Before the beam-termination fix the rate was far worse, because a truncated decode is malformed by
+construction — the invalid rate was measuring the bug rather than the chemistry. The pre-fix
+figures are **not** like-for-like with the 9.46% above and are given here only to show the
+direction and scale:
+
+| measurement | checkpoint | split | n | invalid |
+|---|---|---|---:|---:|
+| pre-fix smoke | `retro-022` (product_hash) | product_hash test | 32 | 65.0% |
+| pre-fix | `retro-020` (canonical) | canonical test | 48 | not measured |
+| post-fix | `retro-020` (canonical) | canonical test | 48 | 16.0% |
+| post-fix, reported | `retro-020` (canonical) | canonical test | 4,907 | **9.46%** |
+
+No pre-fix invalid rate was recorded for the canonical checkpoint on its own split, so the 65% is
+a different checkpoint on a different partition at n=32. It is evidence that the bug inflated the
+rate, not a measurement of by how much on this configuration.

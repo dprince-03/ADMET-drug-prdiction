@@ -189,3 +189,72 @@ def test_the_real_documentation_tree_has_no_unsourced_numbers(tree: tuple[Path, 
     if not docs.is_dir():
         pytest.skip("documentation tree not present")
     assert check_doc_claims.unsourced_numbers(docs) == []
+
+
+# --------------------------------------------------------------------------------------------
+# Path-form citations. Added 2026-12-28, after the gate was found blind to them.
+#
+# `CITATION` matches a bare backticked function name, so a citation written as a PATH --
+# `tests/test_beam_termination.py` -- matched nothing and was never checked. Seven such citations
+# existed across five documents. Two of them had been written that same day to cite the tests
+# proving the beam-termination fix, so the claim "pinned by test" was itself unpinned. A
+# deliberately dangling path citation returned exit 0 and the unchanged count "all 53 cited
+# test(s) exist", which is indistinguishable from a clean gate.
+#
+# Per §7c the must-PASS case comes first: a checker stuck on FAIL looks identical to a correct one
+# from outside, and no number of must-fail tests would reveal it.
+# --------------------------------------------------------------------------------------------
+
+
+def test_a_path_citation_whose_file_exists_passes(tree: tuple[Path, Path]) -> None:
+    """The must-pass case. `test_real.py` is in the fixture tree, so this must be clean."""
+    docs, tests = tree
+    (docs / "a.md").write_text("Proved by `tests/test_real.py`.", encoding="utf-8")
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 0
+
+
+def test_a_path_citation_whose_file_is_absent_fails(tree: tuple[Path, Path]) -> None:
+    """The regression proper: this returned 0 before 2026-12-28."""
+    docs, tests = tree
+    (docs / "a.md").write_text("Proved by `tests/test_absent.py`.", encoding="utf-8")
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 1
+
+
+def test_the_path_failure_names_the_file_and_line(tree: tuple[Path, Path], capsys: Any) -> None:
+    """A gate that fails without saying where is a gate people disable."""
+    docs, tests = tree
+    (docs / "a.md").write_text("line one\nProved by `tests/test_absent.py`.", encoding="utf-8")
+
+    check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)])
+
+    captured = capsys.readouterr().err
+    assert "a.md:2" in captured
+    assert "tests/test_absent.py" in captured
+
+
+def test_a_path_citation_is_counted_in_the_report(tree: tuple[Path, Path], capsys: Any) -> None:
+    """The count is the evidence the citation was seen at all.
+
+    The blind spot presented as a count that did not move when citations were added -- so the
+    count being wired to the path form is the thing that makes the gap visible next time.
+    """
+    docs, tests = tree
+    (docs / "a.md").write_text("Proved by `tests/test_real.py`.", encoding="utf-8")
+
+    check_doc_claims.main(["--docs", str(docs), "--tests", str(tests), "--report"])
+
+    assert "1 test file(s) cited by path" in capsys.readouterr().out
+
+
+def test_an_empty_documentation_tree_is_not_quietly_a_pass(tree: tuple[Path, Path]) -> None:
+    """§7c: a test for a gate must fail when pointed at an empty tree, or it is reading production.
+
+    Here the tree is real but the *citation* is absent from it, which is the same trap one level
+    down: the fixture's `tests/` holds `test_real.py` and nothing else, so a path citation naming
+    anything in the repository's own `ml/tests/` must still fail. If this passes, `missing_paths`
+    is resolving against the real checkout rather than the tree it was handed.
+    """
+    docs, tests = tree
+    (docs / "a.md").write_text("Proved by `tests/test_doc_claims.py`.", encoding="utf-8")
+
+    assert check_doc_claims.main(["--docs", str(docs), "--tests", str(tests)]) == 1

@@ -1,0 +1,2 @@
+reactions,split_rule,n_train,n_test,n_distinct_train_products,n_distinct_test_products,n_admet_test_molecules,direction_1_exact,direction_1_connectivity,direction_2_exact,direction_2_connectivity
+../data/uspto/reactions_product_hash.parquet,unrecorded,39683,4998,39595,4987,13557,0,19,66,85

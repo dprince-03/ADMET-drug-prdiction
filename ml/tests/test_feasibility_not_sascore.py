@@ -135,8 +135,8 @@ def test_tokeniser_agrees_with_the_molecule_tokeniser() -> None:
 
 def test_verdict_has_no_numeric_score() -> None:
     """One retrosynthetic step cannot support a number about full synthesisability."""
-    verdict = score_beam([Candidate(reactants="CCO.CCN", score=0.9)])
-    assert verdict.verdict in {"feasible", "one_step_short", "unknown"}
+    verdict = score_beam([Candidate(reactants="CCO.CCN", confidence=0.9)])
+    assert verdict.verdict in {"feasible", "one_step_short", "route_proposed", "unknown"}
     assert not hasattr(verdict, "score")
     assert verdict.caveat
 
@@ -145,8 +145,8 @@ def test_invalid_beam_candidates_are_skipped_not_returned() -> None:
     """Handing a chemist an unparseable reactant would discredit every other output."""
     verdict = score_beam(
         [
-            Candidate(reactants="this-is-not-a-molecule", score=0.99),
-            Candidate(reactants="CCO", score=0.5),
+            Candidate(reactants="this-is-not-a-molecule", confidence=0.99),
+            Candidate(reactants="CCO", confidence=0.5),
         ]
     )
     assert verdict.reactants == ["CCO"]
@@ -159,11 +159,11 @@ def test_an_empty_beam_is_unknown_not_a_guess() -> None:
 
 
 def test_low_confidence_is_unknown() -> None:
-    assert score_beam([Candidate(reactants="CCO", score=0.01)]).verdict == "unknown"
+    assert score_beam([Candidate(reactants="CCO", confidence=0.01)]).verdict == "unknown"
 
 
 def test_building_blocks_decide_feasible_versus_one_step_short() -> None:
-    candidates = [Candidate(reactants="CCO", score=0.9)]
+    candidates = [Candidate(reactants="CCO", confidence=0.9)]
     assert score_beam(candidates, building_blocks=frozenset({"CCO"})).verdict == "feasible"
     assert score_beam(candidates, building_blocks=frozenset()).verdict == "one_step_short"
 

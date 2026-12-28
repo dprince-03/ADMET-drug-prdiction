@@ -771,16 +771,25 @@ def feasibility_data(
     raw: Path = typer.Option(Path("../data/uspto/raw"), "--raw", help="Directory with the CSV."),
     out: Path = typer.Option(Path("../data/uspto/reactions.parquet"), "--out"),
     drop_log: Path = typer.Option(Path("../data/logs/uspto_drops.csv"), "--drop-log"),
+    split_rule: str = typer.Option(
+        "canonical",
+        "--split-rule",
+        help=(
+            "canonical: reproduce the published USPTO-50k partition, so top-k is comparable "
+            "with papers. product_hash: this project's stricter rule, no product spanning "
+            "train and test, not comparable with anything published."
+        ),
+    ),
 ) -> None:
     """Parse USPTO-50k into (product, reactants) pairs (13-FEASIBILITY section 3).
 
-    Atom mapping is stripped, >2-reactant and overlong reactions dropped, duplicates removed,
-    and the split is keyed on the product so two routes to one molecule cannot straddle it.
+    Atom mapping is stripped, >2-reactant and overlong reactions dropped, duplicates removed.
+    The split comes from `--split-rule`; see `load_uspto` for the trade-off between the two.
     """
     _configure_logging()
     from admet.feasibility.data import load_uspto, write_processed
 
-    write_processed(load_uspto(raw, drop_log=drop_log), out)
+    write_processed(load_uspto(raw, drop_log=drop_log, split_rule=split_rule), out)
 
 
 @feasibility_app.command("train")
@@ -820,19 +829,104 @@ def feasibility_evaluate(
     split: str = typer.Option("test", "--split"),
     width: int = typer.Option(10, "--width"),
     limit: int = typer.Option(500, "--limit", help="Products to decode. 0 means all."),
+    out: Path = typer.Option(
+        Path("results/feasibility_topk.parquet"),
+        "--out",
+        help="Where the result row is written. A terminal buffer is not a result.",
+    ),
+    building_blocks: Path = typer.Option(
+        None,
+        "--building-blocks",
+        help=(
+            "Catalogue for the `feasible` bucket. Without one nothing is purchasable and every "
+            "parsing candidate is `one_step_short` by construction."
+        ),
+    ),
+    exclude_products: Path = typer.Option(
+        None,
+        "--exclude-products",
+        help=(
+            "A one-column file of product SMILES to drop before decoding -- the contaminated "
+            "products under the canonical partition. See docs/13-FEASIBILITY.md."
+        ),
+    ),
+    label: str = typer.Option("", "--label", help="A name for this row, e.g. the split rule."),
 ) -> None:
-    """Beam-decode and report top-k accuracy with the invalid-SMILES rate beside it."""
+    """Beam-decode and report top-k, the invalid-SMILES rate and the three-way verdict.
+
+    Exits non-zero if the decode produced nothing: an all-zero top-k over zero examples is an
+    absence of a measurement, not a score of zero (CLAUDE.md section 7b).
+    """
     _configure_logging()
+    import pandas as pd
+
+    from admet.feasibility.building_blocks import load_building_blocks
+    from admet.feasibility.eval import EmptyDecodeError
     from admet.feasibility.lit_module import RetrosynthesisModule
     from admet.feasibility.train import evaluate_retrosynthesis
     from admet.feasibility.vocab import ReactionVocab
+    from admet.training.artefacts import check_artefacts
+    from admet.training.loop import git_sha
+
+    catalogue: frozenset[str] | None = None
+    if building_blocks is not None:
+        catalogue = load_building_blocks(building_blocks)
+
+    excluded: frozenset[str] | None = None
+    if exclude_products is not None:
+        if exclude_products.suffix == ".parquet":
+            excluded = frozenset(str(v) for v in pd.read_parquet(exclude_products)["product"])
+        else:
+            excluded = frozenset(
+                stripped
+                for line in exclude_products.read_text(encoding="utf-8").splitlines()
+                if (stripped := line.strip())
+            )
+        typer.echo(f"excluding {len(excluded)} contaminated product(s)")
 
     vocabulary = ReactionVocab.load(vocab_path)
     module = RetrosynthesisModule.load_from_checkpoint(checkpoint, vocab=vocabulary)
-    metrics = evaluate_retrosynthesis(
-        module, reactions, split=split, width=width, limit=limit or None
-    )
+    try:
+        metrics = evaluate_retrosynthesis(
+            module,
+            reactions,
+            split=split,
+            width=width,
+            limit=limit or None,
+            building_blocks=catalogue,
+            catalogue_name=str(building_blocks) if building_blocks else None,
+            exclude_products=excluded,
+        )
+    except EmptyDecodeError as exc:
+        # No result file is written. Whatever waits on it keeps waiting, rather than proceeding
+        # over a structurally empty artefact that looks like a measurement.
+        typer.echo(f"decode produced nothing usable: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
+    row = {
+        "label": label or split,
+        "split": split,
+        "width": width,
+        "checkpoint": str(checkpoint),
+        "reactions": str(reactions),
+        "n_excluded": len(excluded) if excluded else 0,
+        "git_sha": git_sha(),
+        **metrics.as_dict(),
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame([row])
+    if out.is_file():
+        frame = pd.concat([pd.read_parquet(out), frame], ignore_index=True)
+    frame.to_parquet(out, index=False)
+
+    # The artefact, not the exit status. A parquet with no rows is as absent as no file.
+    check_artefacts({"the top-k result row": out}, context=f"admet feasibility evaluate {split}")
+    if pd.read_parquet(out).empty:
+        typer.echo(f"{out} was written with no rows", err=True)
+        raise typer.Exit(code=1)
+
     typer.echo(str(metrics))
+    typer.echo(f"wrote {out} ({len(frame)} row(s))")
 
 
 # ── export ────────────────────────────────────────────────────────────────────────
@@ -945,6 +1039,123 @@ def export(
     )
     typer.echo(f"wrote {card}")
 
+
+@feasibility_app.command("plots")
+def feasibility_plots(
+    metrics: Path = typer.Option(
+        Path("artifacts/feasibility_canonical/logs/version_0/metrics.csv"),
+        "--metrics",
+        help="Per-epoch CSVLogger output for the training curve.",
+    ),
+    card: Path = typer.Option(
+        Path("artifacts/feasibility_canonical/retro_card.json"),
+        "--card",
+        help="Run card, for the selected epoch marker.",
+    ),
+    results: Path = typer.Option(
+        Path("results/feasibility_topk.parquet"), "--results", help="Top-k result rows."
+    ),
+    baselines: Path = typer.Option(
+        Path("results/uspto50k_published_baselines.json"),
+        "--baselines",
+        help="Published figures, extracted locally from each paper.",
+    ),
+    audit: Path = typer.Option(
+        Path("results/beam_fragment_audit.json"),
+        "--audit",
+        help="Ranking-versus-truncation audit of the residual single-fragment predictions.",
+    ),
+    ceiling: Path = typer.Option(
+        Path("results/catalogue_ceiling.json"),
+        "--ceiling",
+        help="Whether the `feasible` bucket is reachable for a perfect prediction.",
+    ),
+    out_dir: Path = typer.Option(Path("results/figures"), "--out", help="Where figures go."),
+    allow_missing: bool = typer.Option(
+        False,
+        "--allow-missing",
+        help="Exit 0 even if a figure could not be drawn. Without it a skipped figure fails the "
+        "command, because a plotting run that silently draws nothing is the failure mode "
+        "CLAUDE.md §7b exists for.",
+    ),
+) -> None:
+    """Draw the feasibility figures: training curve, top-k against published, beam fix, verdict.
+
+    Every figure reads a committed record rather than a number written into the plotting code, so
+    R-6 holds for figures as for tables. matplotlib creates a file before writing it, so a
+    zero-byte figure counts as missing -- `check_artefacts` is what enforces that here, not the
+    exit status of `savefig`.
+    """
+
+    from admet.eval import plots
+    from admet.training.artefacts import check_artefacts
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    drawn: dict[str, Path] = {}
+    skipped: list[str] = []
+
+    jobs: list[tuple[str, Path, Callable[[Path], Path]]] = [
+        (
+            "the training curve",
+            out_dir / "feasibility_training.png",
+            lambda target: plots.plot_feasibility_training(metrics, out=target, card=card),
+        ),
+        (
+            "top-k against published baselines",
+            out_dir / "feasibility_topk.png",
+            lambda target: plots.plot_feasibility_topk(results, baselines, out=target),
+        ),
+        (
+            "the beam-termination fix",
+            out_dir / "feasibility_beam_fix.png",
+            lambda target: plots.plot_feasibility_beam_fix(audit, out=target),
+        ),
+        (
+            "the verdict distribution and catalogue ceiling",
+            out_dir / "feasibility_verdict.png",
+            lambda target: plots.plot_feasibility_verdict(results, ceiling, out=target),
+        ),
+    ]
+
+    for description, target, draw in jobs:
+        try:
+            draw(target)
+        except (FileNotFoundError, ValueError, KeyError) as exc:
+            typer.echo(f"skipped {description}: {exc}", err=True)
+            skipped.append(description)
+            continue
+        drawn[description] = target
+
+    if drawn:
+        check_artefacts(drawn, context="admet feasibility plots")
+    for description, target in drawn.items():
+        typer.echo(f"wrote {target} ({description})")
+
+    if skipped and not allow_missing:
+        typer.echo(
+            f"\n{len(skipped)} figure(s) could not be drawn: {', '.join(skipped)}.\n"
+            "Pass --allow-missing to accept that, or supply the missing record. A plotting "
+            "command that exits 0 having drawn nothing is the third zero-work success.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if not drawn:
+        typer.echo("no figures were drawn at all", err=True)
+        raise typer.Exit(code=1)
+
+
+# THE GUARD STAYS LAST IN THIS FILE, and that is load-bearing rather than stylistic.
+#
+# Under `python -m admet.cli` the module executes top to bottom, so `app()` runs at the point
+# this guard sits. Anything defined BELOW it -- a @*_app.command appended to the end of the
+# file, which is the natural place to add one -- is never registered on that entry point, and
+# the command reports `No such command`. The console script does not show this: it imports the
+# module fully and then calls `app()`, so every command is present and the bug is invisible.
+#
+# `feasibility plots` was added below the guard on 2026-12-29 and worked perfectly via
+# `admet feasibility plots` while being unreachable via `python -m`. CLAUDE.md §7 lists the
+# missing guard as one of the six things that never ran; this is its mirror image, and the
+# subprocess test is what caught it (tests/test_feasibility_plots.py).
 
 if __name__ == "__main__":  # pragma: no cover - exercised by `python -m admet.cli`
     # Without this, `python -m admet.cli eval leaderboard ...` imports the module, runs nothing

@@ -153,6 +153,19 @@ The model emits ten candidate reactant sets. Turning those into a flag:
 Three outcomes, not two. **"Unknown" is a real answer** and must be surfaced as such; collapsing it
 into "infeasible" would claim knowledge the model does not have.
 
+> **Amended 2026-12-28 by [ADR-0016](adr/0016-two-way-feasibility-verdict.md): what SHIPS is
+> two-way.** The three-way grading below is correct and still returned — but only when a
+> building-block catalogue is actually supplied. With none supplied, which is the shipping
+> configuration, the verdict is `route_proposed` or `unknown`.
+>
+> Measured over 4,907 test products: `feasible` fired 9 times (0.18%), and the cause is the
+> catalogue rather than the model — **0 of 2,000 ground-truth reactant sets** are wholly in the
+> stand-in catalogue, so a *perfect* prediction is bucketed `one_step_short` 2,000 times out of
+> 2,000 (`test_a_catalogue_that_misses_the_truth_is_unreachable`). Worse, `one_step_short`'s
+> caveat asserted that a fragment "is not a catalogued building block" — a purchasability claim
+> nothing had evaluated — and it went to 4,885 of 4,907 products. A dead bucket is useless; a
+> mislabelled one is wrong.
+
 | Verdict | Meaning shown to the user |
 |---|---|
 | `feasible` | A one-step route from purchasable material was found |
@@ -326,3 +339,107 @@ admet feasibility data                      # parse USPTO-50k
 admet feasibility train                     # train the seq2seq
 admet feasibility evaluate --checkpoint ... --vocab ...
 ```
+
+---
+
+## Implementation note, 2026-12-28 — the pre-registration, and two bugs that made §6 and §7 fiction
+
+### The verdict thresholds, pre-registered before any top-k number was seen
+
+§6 above describes three buckets without saying where the lines fall. Declared here **before the
+evaluation ran**, in the same shape as the gate criterion — reachable failure, pinned by test
+(`test_the_preregistered_unknown_bars_are_pinned`, `test_all_three_buckets_are_reachable_from_real_beams`):
+
+| | Rule |
+|---|---|
+| **Confidence scale** | `confidence := exp(logprob / length)` ∈ (0, 1] — the geometric-mean per-token probability. Not the raw beam score, which is a mean **log**-probability and always negative. |
+| **Beam ranks considered** | 1–10, by confidence descending. `MAX_BEAM_RANK = BEAM_WIDTH`. |
+| **`feasible`** | confidence ≥ 0.10, parses under RDKit, **every** fragment in the catalogue. |
+| **`one_step_short`** | confidence ≥ 0.10, parses, not wholly catalogued. |
+| **`unknown`** | anything else — nothing parses, or nothing clears 0.10. |
+
+**And the bar for the verdict being useful at all**, declared with the thresholds so it cannot be
+chosen after the fact:
+
+| `unknown` rate | Consequence |
+|---|---|
+| ≤ 30% | ships as-is |
+| 30–60% | ships **only with the rate displayed next to the verdict** |
+| > 60% | does not ship — the product would be mostly saying "I don't know" |
+
+Pinned as `UNKNOWN_RATE_SHIP = 0.30` and `UNKNOWN_RATE_DISCLOSE = 0.60`.
+
+> **Catalogue caveat, also pre-registered.** With `from_zinc_corpus` standing in for a real
+> supplier catalogue, the absolute `feasible` rate is **not reportable as purchasability**. It is
+> reportable as "wholly within our stand-in catalogue". The ratio between configurations is
+> comparable; the level is not.
+
+### Bug 1 — `MIN_CONFIDENCE` was compared against a log-probability
+
+`Beam.score()` returns `logprob / length`: a mean log-probability, **always negative**.
+`score_beam` broke out of its loop on `candidate.score < MIN_CONFIDENCE` with
+`MIN_CONFIDENCE = 0.1` — a number on a *probability* scale. Every real beam fails that test
+immediately, so **a fully purchasable candidate at a realistic beam score returned `unknown`**.
+
+Verified by execution, not by reading: confidence 0.5273 → `feasible` with a catalogue,
+`one_step_short` without; a logprob −20.0 beam (confidence 0.0183) → `unknown`. All three buckets
+are now reachable and each is pinned.
+
+Why it survived review: **`score_beam` was called from tests only.** Every test fed it a
+fabricated score already on a 0–1 scale, so the unit tests and the production path disagreed about
+what the number meant and nothing compared them. §7 exactly — the function was correct in
+isolation and wrong in the pipeline.
+
+### Bug 2 — the beam search stopped as soon as `width` hypotheses had finished
+
+`beam_search` broke on `len(finished) >= width`. The decoder emits `<eos>` as soon as **one**
+reactant looks like a complete answer, so ten short single-fragment hypotheses accumulated within
+a few steps and the search stopped there — never exploring past the first reactant.
+
+Measured on the canonical test split, same checkpoint, before and after
+(`test_the_search_continues_past_the_first_width_finished_hypotheses`, `test_multi_fragment_hypotheses_remain_reachable`):
+
+| | before | after |
+|---|---:|---:|
+| top-1 beams containing a `.` | 12% | 65% |
+| top-1 exact match | 0.0000 | 0.2917 |
+| top-10 exact match | 0.0000 | 0.5833 |
+| invalid SMILES rate | 0.650 | 0.160 |
+
+**77% of USPTO-50k targets have two reactants**, so exact match was arithmetically impossible for
+three quarters of the split. The model was fine — 94% validation token accuracy — and every
+reported number would have been zero.
+
+The irony is worth keeping: `Beam.score` applies length normalisation **precisely** so the search
+does not prefer one-reactant answers, and its own docstring says so. The termination condition
+defeated it anyway. The ranking was right and the stopping rule threw the answer away.
+
+How it was caught: the §7b fix came first. `feasibility evaluate` previously wrote **no result
+file at all** — it printed to stdout and exited 0 — so the command had never been run to
+completion and `beam.py`'s stopping rule had never executed against a real decoder. Making the
+command write and verify an artefact is what made the zero visible.
+
+### §7b on the evaluation path
+
+Before the fix `admet feasibility evaluate` could report success having established nothing:
+
+- it wrote no file, so there was nothing to inspect afterwards;
+- `top_k_accuracy([], [])` returns — verified by running it — `top-1 0.0000 | top-3 0.0000 |
+  top-5 0.0000 | top-10 0.0000 | invalid 0.0000 (n=0)` and exits 0. **A perfect validity score for
+  decoding nothing.**
+
+Now: `verify_decode` rejects an empty or malformed decode before any metric is computed (no
+targets, no beams, a length mismatch, any empty beam, all-blank beams, a beam wider than `width`)
+and raises `EmptyDecodeError`, which the CLI turns into exit 1 **writing no file**
+(`test_verify_decode_rejects_each_way_a_decode_can_be_hollow`,
+`test_an_empty_evaluation_still_produces_a_flawless_looking_metrics_object`). On success the
+row is appended and `check_artefacts` confirms it exists and is non-empty.
+
+### What the reader should take from the two bugs together
+
+Both were in code that `ruff`, `mypy` and a passing unit test had all approved. Both were
+unreachable by any test that imported a function and checked its return value, because the defect
+was in **what the number meant** and **when the loop stopped** — properties that only appear when
+something drives the code the way the system does. The repo's §7 question, asked of
+`score_beam` and `beam_search`, gives the answer directly: delete either body and nothing would
+have failed for weeks.

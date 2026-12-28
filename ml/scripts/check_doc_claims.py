@@ -65,6 +65,17 @@ from pathlib import Path
 # of parentheses, and a citation should render as code because that is what it is.
 CITATION = re.compile(r"`(test_[a-z0-9_]+)`")
 
+# A citation written as a PATH rather than a bare function name: `tests/test_beam_termination.py`.
+# CITATION cannot match it -- `/` and `.` are outside its character class -- so until 2026-12-28
+# every such citation was silently uncounted. Seven existed across five documents, including two
+# written the same day *to cite the tests proving the beam-termination fix*, which is the §7c
+# pattern exactly: the rule was broken in the act of enforcing it. A dangling path citation
+# returned exit 0 and the unchanged count 53, which looks identical to a clean gate.
+#
+# These resolve against files on disk, not against the set of test function names, because a path
+# names a module and a module defines many tests.
+PATH_CITATION = re.compile(r"`(tests/test_[a-z0-9_]+\.py)`")
+
 # Deliberately unverified, so the gap is declared rather than hidden. Counted, never failed on.
 # Not matched inside backticks: the documentation of this convention necessarily writes the marker
 # out, and a checker that counts its own explanation as a gap teaches readers to ignore the count.
@@ -101,6 +112,24 @@ def citations(docs: Path) -> dict[str, list[tuple[Path, int]]]:
             for name in CITATION.findall(line):
                 cited.setdefault(name, []).append((path, number))
     return cited
+
+
+def path_citations(docs: Path) -> dict[str, list[tuple[Path, int]]]:
+    """Cited test FILE path -> every (file, line) citing it."""
+    cited: dict[str, list[tuple[Path, int]]] = {}
+    for path in sorted(docs.rglob("*.md")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            for name in PATH_CITATION.findall(line):
+                cited.setdefault(name, []).append((path, number))
+    return cited
+
+
+def missing_paths(docs: Path, tests: Path) -> dict[str, list[tuple[Path, int]]]:
+    """Path-form citations whose file does not exist, keyed by the cited path."""
+    root = tests.parent
+    return {
+        name: places for name, places in path_citations(docs).items() if not (root / name).is_file()
+    }
 
 
 def unverified_markers(docs: Path) -> list[tuple[Path, int]]:
@@ -171,10 +200,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     cited, missing = check(args.docs, args.tests)
+    dangling_paths = missing_paths(args.docs, args.tests)
 
     if args.report:
         places = sum(len(v) for v in cited.values())
         print(f"{len(cited)} test(s) cited in {places} place(s) across {args.docs}")
+        by_path = path_citations(args.docs)
+        print(
+            f"{len(by_path)} test file(s) cited by path in {sum(len(v) for v in by_path.values())} place(s)"
+        )
         pending = unverified_markers(args.docs)
         print(f"{len(pending)} claim(s) marked [unverified]")
         for path, number in pending:
@@ -197,6 +231,19 @@ def main(argv: list[str] | None = None) -> int:
             "\nThe first check only inspects claims that cite something, so an unsourced number "
             "passes by being invisible to it. Cite the test, the script or the record that "
             "produced the number, or mark the block [unverified] and say why.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if dangling_paths:
+        print(f"\n{len(dangling_paths)} cited test file(s) do not exist:", file=sys.stderr)
+        for name in sorted(dangling_paths):
+            for path, number in dangling_paths[name]:
+                print(f"  {path}:{number} cites `{name}`", file=sys.stderr)
+        print(
+            "\nA citation written as a path is checked against the file on disk. Until "
+            "2026-12-28 this form was not checked at all, so such a claim passed by being "
+            "invisible -- prefer naming the test function, which pins the specific claim.",
             file=sys.stderr,
         )
         return 1

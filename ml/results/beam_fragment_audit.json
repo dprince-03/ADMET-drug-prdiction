@@ -1,0 +1,19 @@
+{
+  "checkpoint": "artifacts/feasibility_canonical/checkpoints/retro-020-0.8720.ckpt",
+  "reactions": "../data/uspto/reactions.parquet",
+  "split": "test",
+  "width": 10,
+  "n": 800,
+  "targets_multi_fragment": 569,
+  "targets_multi_fragment_rate": 0.71125,
+  "top1_multi_fragment": 514,
+  "top1_multi_fragment_rate": 0.6425,
+  "residual_cases": 108,
+  "residual_rate_of_all": 0.135,
+  "residual_with_multi_in_beam": 104,
+  "residual_with_multi_in_beam_rate": 0.9629629629629629,
+  "residual_gold_anywhere_in_beam": 31,
+  "residual_gold_in_beam_rate": 0.28703703703703703,
+  "mean_beams_returned": 10.0,
+  "min_beams_returned": 10
+}

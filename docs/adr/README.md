@@ -18,3 +18,5 @@ One file per decision that would otherwise be re-argued. Format: context, decisi
 | [0012](0012-cross-split-duplicates.md) | Standardisation collapses 30 molecules across the TDC split; the training-side copy is removed | Accepted |
 | [0013](0013-tdc-supplied-validation-split.md) | The validation split is TDC's own, uneven fractions included | Accepted |
 | [0014](0014-no-third-party-weights.md) | No third-party weights; two-stage training of our own networks | **Reversed 2026-12-25** — GNN branch is MiniMol |
+| [0015](0015-canonical-uspto-split-and-section-1b-scope.md) | Adopt the canonical USPTO-50k partition; §1b is not a retrain mandate where no label is shared | Accepted |
+| [0016](0016-two-way-feasibility-verdict.md) | The feasibility verdict ships two-way; `feasible` returns only when a catalogue is supplied | Accepted |

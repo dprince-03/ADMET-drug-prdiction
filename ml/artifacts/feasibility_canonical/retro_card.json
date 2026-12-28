@@ -1,0 +1,15 @@
+{
+  "task": "one-step retrosynthesis",
+  "target": "reactant SMILES (a measured reaction), never a synthesisability score",
+  "source": "USPTO-50k via retrosim",
+  "n_train": 39724,
+  "n_valid": 4943,
+  "n_test": 4940,
+  "vocab_size": 72,
+  "parameters": 24997960,
+  "epochs_run": 31,
+  "split_note": "the canonical USPTO-50k partition, reproduced from retrosim's get_data.py and verified against the published 40008/5001/5007; top-k IS comparable with published USPTO-50k numbers, which are measured on this same partition -- including its train/test product overlap",
+  "split_rule": "canonical",
+  "best_epoch": 20,
+  "best_val_loss": 0.8720348477363586
+}
