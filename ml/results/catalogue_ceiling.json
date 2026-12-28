@@ -1,0 +1,12 @@
+{
+  "catalogue": "../data/zinc/corpus.parquet",
+  "catalogue_size": 249413,
+  "reactions": "../data/uspto/reactions.parquet",
+  "split": "test",
+  "n_reactions": 2000,
+  "n_fragments": 3415,
+  "fragments_catalogued": 6,
+  "fragment_rate": 0.0017569546120058566,
+  "sets_wholly_catalogued": 0,
+  "ground_truth_feasible_rate": 0.0
+}
