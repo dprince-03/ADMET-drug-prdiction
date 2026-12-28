@@ -24,6 +24,15 @@ ml/artifacts/feasibility/*.ckpt
 ml/artifacts/feasibility/checkpoints/
 ml/artifacts/feasibility/vocab.json
 !ml/artifacts/feasibility/*_card.json
+# The canonical-partition retrain writes to its own directory so the superseded product_hash
+# artefacts survive as a record. Same rule, spelled out rather than left to the global *.ckpt:
+# these paths carry a 300 MB checkpoint, and a rule that happens to catch it is not a rule.
+# `logs/` is deliberately NOT ignored -- metrics.csv is the per-epoch loss curve, and its absence
+# from the 2026-12-26 run is why "where did training stop" had to be inferred.
+ml/artifacts/feasibility_canonical/*.ckpt
+ml/artifacts/feasibility_canonical/checkpoints/
+ml/artifacts/feasibility_canonical/vocab.json
+!ml/artifacts/feasibility_canonical/*_card.json
 # The MLflow run store. Regenerable, and it grows without bound across sweeps.
 ml/mlruns.db
 ml/mlruns/

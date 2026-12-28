@@ -1,0 +1,49 @@
+{
+  "expected_sizes": {
+    "test": 5007,
+    "train": 40008,
+    "valid": 5001
+  },
+  "published_provenance": "uta-smile/RetroXpert@canonical_product (arXiv:2011.02893)",
+  "published_source": "https://raw.githubusercontent.com/uta-smile/RetroXpert/canonical_product/data/USPTO50K/canonicalized_csv/{split}.csv",
+  "raw_csv": "../data/uspto/raw/uspto50k_retrosim.csv",
+  "reproduced_sizes": {
+    "test": 5007,
+    "train": 40008,
+    "valid": 5001
+  },
+  "retrieved": "2026-12-28",
+  "splits": {
+    "test": {
+      "membership_identical": true,
+      "only_published": 0,
+      "only_reproduced": 0,
+      "published_pairs": 5005,
+      "published_rows": 5007,
+      "published_sha256": "7134600261580f472f312c9120b3321dcae31a9174c4e9dc5e1880bf3271d3a9",
+      "reproduced_pairs": 5005,
+      "reproduced_rows": 5007
+    },
+    "train": {
+      "membership_identical": true,
+      "only_published": 0,
+      "only_reproduced": 0,
+      "published_pairs": 39803,
+      "published_rows": 40008,
+      "published_sha256": "037faf0ac12171e59c14e20b051cc8d85b79207cc6b450a494946bbb514e86a2",
+      "reproduced_pairs": 39803,
+      "reproduced_rows": 40008
+    },
+    "valid": {
+      "membership_identical": true,
+      "only_published": 0,
+      "only_reproduced": 0,
+      "published_pairs": 4995,
+      "published_rows": 5001,
+      "published_sha256": "dde30f3cd13cc5fd1dce3ecac8e69f372b975a1e31c458598effab0e4f05625e",
+      "reproduced_pairs": 4995,
+      "reproduced_rows": 5001
+    }
+  },
+  "verdict": "IDENTICAL"
+}

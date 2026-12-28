@@ -771,16 +771,25 @@ def feasibility_data(
     raw: Path = typer.Option(Path("../data/uspto/raw"), "--raw", help="Directory with the CSV."),
     out: Path = typer.Option(Path("../data/uspto/reactions.parquet"), "--out"),
     drop_log: Path = typer.Option(Path("../data/logs/uspto_drops.csv"), "--drop-log"),
+    split_rule: str = typer.Option(
+        "canonical",
+        "--split-rule",
+        help=(
+            "canonical: reproduce the published USPTO-50k partition, so top-k is comparable "
+            "with papers. product_hash: this project's stricter rule, no product spanning "
+            "train and test, not comparable with anything published."
+        ),
+    ),
 ) -> None:
     """Parse USPTO-50k into (product, reactants) pairs (13-FEASIBILITY section 3).
 
-    Atom mapping is stripped, >2-reactant and overlong reactions dropped, duplicates removed,
-    and the split is keyed on the product so two routes to one molecule cannot straddle it.
+    Atom mapping is stripped, >2-reactant and overlong reactions dropped, duplicates removed.
+    The split comes from `--split-rule`; see `load_uspto` for the trade-off between the two.
     """
     _configure_logging()
     from admet.feasibility.data import load_uspto, write_processed
 
-    write_processed(load_uspto(raw, drop_log=drop_log), out)
+    write_processed(load_uspto(raw, drop_log=drop_log, split_rule=split_rule), out)
 
 
 @feasibility_app.command("train")
