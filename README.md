@@ -60,9 +60,13 @@ Feasibility is the half the 2024 project promised and never built; it has its ow
 
 ADMET datasets are small — fifteen of the twenty-two have fewer than 2,000 compounds. That single
 fact drives every decision here. A gradient-boosted tree on molecular fingerprints is the control
-model, not a formality, and it frequently wins. The deep-learning contribution is not "beat the
-tree"; it is a clean, honest answer to *which molecular representation each ADMET property depends
-on*, evidenced by an ablation grid and by the learned gate weights of a three-branch fusion model.
+model, not a formality, and **it wins**: measured across all 22 endpoints, a plain fingerprint
+network beats both learned encoders 22 times out of 22. The deep-learning contribution was never
+"beat the tree"; it is a clean, honest answer to *which molecular representation each ADMET
+property depends on*, evidenced by an ablation grid and by the learned gate weights of a
+three-branch fusion model — plus a synthetic-feasibility flag with a stated, and unflattering,
+accuracy. Every number here was produced before it was written down, and the losses are reported
+as losses.
 
 ---
 
@@ -114,26 +118,82 @@ lists the equivalent targets across all three toolchains.
 > recorded with its reasoning in `ml/pyproject.toml` and should be lifted once PyG supports 2.16.
 > CUDA support is unaffected.
 
+## Figures
+
+Every figure is regenerated from a committed record by tooling, never edited by hand (R-6), and a
+zero-byte file counts as missing rather than drawn (§7b):
+
+```bash
+admet eval plots                 # ablation grid, gate heatmap, loss curves, published gap
+admet feasibility plots          # training curve, top-k vs published, beam fix, verdict ceiling
+```
+
+| figure | what it shows |
+|---|---|
+| `results/figures/feasibility_topk.png` | our top-k against every published class-unknown baseline — the loss, at a glance |
+| `results/figures/feasibility_training.png` | the retrain's loss and token-accuracy curve, with the selected epoch marked |
+| `results/figures/feasibility_beam_fix.png` | what the beam-termination bug cost, and the evidence the fix is complete rather than merely large |
+| `results/figures/feasibility_verdict.png` | the verdict distribution beside the proof that the dead bucket is the catalogue's fault, not the model's |
+| `results/figures/ablation_grid.png` | per-endpoint performance across every branch configuration |
+| `results/figures/published_gap.png` | our scores against published leaderboard entries |
+
+Both commands **fail** if a figure could not be drawn. `--allow-missing` makes accepting a gap an
+explicit decision rather than the default.
+
+---
+
 ## Status
 
-**Phase 1 — data pipeline, complete and gated.** All 22 endpoints clean, featurise and pass the
-phase 1 gate. Phase 2 (the XGBoost control) is next.
+**Phases 1–4 complete: data pipeline, XGBoost control, the three-branch fusion model, and the
+feasibility subsystem.** Serving and the frontend remain.
+
+The headline results are losses, and they are the substance rather than the embarrassment
+(CLAUDE.md §4):
+
+| question | answer | where |
+|---|---|---|
+| Does the fusion model beat the tree? | **No.** A plain fingerprint network beats both learned encoders on 22 endpoints out of 22. | [23-MODEL-RESULTS](docs/23-MODEL-RESULTS.md) |
+| Does the retrosynthesis model match published work? | **No.** Top-1 29.9% against 37.3–52.9 published in the comparable setting. | [23-MODEL-RESULTS](docs/23-MODEL-RESULTS.md) |
+| Can the product say "this can be made"? | **Not yet** — the verdict ships two-way, because the stand-in catalogue cannot return `feasible` even for a perfect prediction. | [ADR-0016](docs/adr/0016-two-way-feasibility-verdict.md) |
 
 | Area | State |
 |---|---|
-| Documentation | Complete — 20 documents and 11 ADRs |
-| Scaffold | All six directories, with module responsibilities and boundary tests stubbed |
-| Environment | `uv sync` reproducible; GPU verified (CUDA available on the RTX 3060) |
-| Hydra configs | `paths`, `clean`, `featuriser`, `tracking` groups, plus 22 endpoint configs generated from PyTDC's own metadata |
-| Raw data | All 22 TDC benchmarks in `data/raw/`, hash-verified — see the provenance note below |
-| `admet data download` | Implemented, with a source preflight and archive validation |
-| Cleaning | Implemented — parse, salt-strip, neutralise, canonicalise, InChIKey, dedupe, scaffold, tag; 883 drops across 22 endpoints, every one with a reason and the row arithmetic asserted |
-| Featurisers | Implemented — graph (GINE), chemistry-aware tokens, ECFP4, RDKit descriptors |
-| Splits | Implemented — TDC's split used as supplied; scaffold-disjoint validation carved per seed |
+| Documentation | 23 documents, 16 ADRs. Every behavioural claim names the test that proves it, enforced in CI by `ml/scripts/check_doc_claims.py` |
+| Raw data | All 22 TDC benchmarks, hash-verified — see the provenance note below |
+| Cleaning | Parse, salt-strip, neutralise, canonicalise, InChIKey, dedupe, scaffold, tag; 883 drops, every one with a reason and the row arithmetic asserted |
+| Featurisers | Graph (GINE), chemistry-aware tokens, ECFP4, RDKit descriptors |
+| Splits | TDC's split used as supplied; scaffold-disjoint validation carved per seed |
 | Phase 1 gate | **9/9 passing** (`admet data gate`) |
-| Models, baseline, feasibility, serving | **Not implemented** |
-| Tests | 66 passing, 6 declared-pending (`xfail`) for phase 3+ behaviour. The founding rule — no label is a computed quantity — is enforced by test, including a ridge probe that fails if any endpoint's labels are recoverable from RDKit descriptors |
-| CI | Six workflows, all green. Unimplemented behaviour is declared pending (`xfail` / `todo`), not silently passing |
+| XGBoost control | Implemented and evaluated across all 22 endpoints, before any neural code — [22-BASELINE-RESULTS](docs/22-BASELINE-RESULTS.md) |
+| Fusion model | Three branches (descriptors, graph, MiniMol embeddings) with a learned gate. **Reported as a loss**: fusion does not pay |
+| Feasibility | LSTM seq2seq on the canonical USPTO-50k partition. Top-k measured against baselines extracted locally from each paper's PDF |
+| Reproducibility | Bit-exact for configs with no train-time message passing (R-1); graph configs' run-to-run spread is **measured, not bounded** (R-7) |
+| Figures | 17, all regenerated by `admet eval plots` and `admet feasibility plots` — never edited by hand (R-6) |
+| Serving, frontend | **Not implemented** |
+| Tests | **697 passing**, zero failures. `ruff`, `ruff format`, `mypy` and the doc-claims gate all clean |
+| CI | Six workflows. Unimplemented behaviour is declared pending (`xfail` / `todo`), not silently passing |
+
+### What the project is actually for, given that the headline is a loss
+
+The deliverable was never "beat the tree". It is a clean answer to *which molecular representation
+each ADMET property depends on*, plus a feasibility flag **with a stated accuracy**. Both are
+delivered. The losses are informative because the controls were built first and the test splits
+were guarded — which is also why the numbers can be trusted in the direction they point.
+
+Four findings are worth more than the metrics, and all four are failures of *process* that the
+repository's own rules caught:
+
+- **A beam search that threw the answer away.** Every top-k would have been 0.0000 on a model with
+  94% validation token accuracy, with `ruff`, `mypy` and unit tests all green. It surfaced only
+  because §7b forced the evaluation command to produce a verified artefact.
+- **A verdict threshold compared against the wrong scale.** `MIN_CONFIDENCE` was a probability
+  tested against a log-probability, so a fully purchasable candidate returned `unknown`. The
+  function was called from tests only, and every test fed it a fabricated number.
+- **A caveat asserting a check that never ran.** `one_step_short` told 4,885 of 4,907 products
+  that a fragment "is not a catalogued building block" when no catalogue had been consulted.
+- **A command reachable one way and not the other.** `feasibility plots` was defined below the
+  `__main__` guard: it worked via the console script and reported `No such command` under
+  `python -m`.
 
 ### Data provenance — read before trusting a number
 

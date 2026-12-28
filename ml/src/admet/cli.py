@@ -1040,6 +1040,123 @@ def export(
     typer.echo(f"wrote {card}")
 
 
+@feasibility_app.command("plots")
+def feasibility_plots(
+    metrics: Path = typer.Option(
+        Path("artifacts/feasibility_canonical/logs/version_0/metrics.csv"),
+        "--metrics",
+        help="Per-epoch CSVLogger output for the training curve.",
+    ),
+    card: Path = typer.Option(
+        Path("artifacts/feasibility_canonical/retro_card.json"),
+        "--card",
+        help="Run card, for the selected epoch marker.",
+    ),
+    results: Path = typer.Option(
+        Path("results/feasibility_topk.parquet"), "--results", help="Top-k result rows."
+    ),
+    baselines: Path = typer.Option(
+        Path("results/uspto50k_published_baselines.json"),
+        "--baselines",
+        help="Published figures, extracted locally from each paper.",
+    ),
+    audit: Path = typer.Option(
+        Path("results/beam_fragment_audit.json"),
+        "--audit",
+        help="Ranking-versus-truncation audit of the residual single-fragment predictions.",
+    ),
+    ceiling: Path = typer.Option(
+        Path("results/catalogue_ceiling.json"),
+        "--ceiling",
+        help="Whether the `feasible` bucket is reachable for a perfect prediction.",
+    ),
+    out_dir: Path = typer.Option(Path("results/figures"), "--out", help="Where figures go."),
+    allow_missing: bool = typer.Option(
+        False,
+        "--allow-missing",
+        help="Exit 0 even if a figure could not be drawn. Without it a skipped figure fails the "
+        "command, because a plotting run that silently draws nothing is the failure mode "
+        "CLAUDE.md §7b exists for.",
+    ),
+) -> None:
+    """Draw the feasibility figures: training curve, top-k against published, beam fix, verdict.
+
+    Every figure reads a committed record rather than a number written into the plotting code, so
+    R-6 holds for figures as for tables. matplotlib creates a file before writing it, so a
+    zero-byte figure counts as missing -- `check_artefacts` is what enforces that here, not the
+    exit status of `savefig`.
+    """
+
+    from admet.eval import plots
+    from admet.training.artefacts import check_artefacts
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    drawn: dict[str, Path] = {}
+    skipped: list[str] = []
+
+    jobs: list[tuple[str, Path, Callable[[Path], Path]]] = [
+        (
+            "the training curve",
+            out_dir / "feasibility_training.png",
+            lambda target: plots.plot_feasibility_training(metrics, out=target, card=card),
+        ),
+        (
+            "top-k against published baselines",
+            out_dir / "feasibility_topk.png",
+            lambda target: plots.plot_feasibility_topk(results, baselines, out=target),
+        ),
+        (
+            "the beam-termination fix",
+            out_dir / "feasibility_beam_fix.png",
+            lambda target: plots.plot_feasibility_beam_fix(audit, out=target),
+        ),
+        (
+            "the verdict distribution and catalogue ceiling",
+            out_dir / "feasibility_verdict.png",
+            lambda target: plots.plot_feasibility_verdict(results, ceiling, out=target),
+        ),
+    ]
+
+    for description, target, draw in jobs:
+        try:
+            draw(target)
+        except (FileNotFoundError, ValueError, KeyError) as exc:
+            typer.echo(f"skipped {description}: {exc}", err=True)
+            skipped.append(description)
+            continue
+        drawn[description] = target
+
+    if drawn:
+        check_artefacts(drawn, context="admet feasibility plots")
+    for description, target in drawn.items():
+        typer.echo(f"wrote {target} ({description})")
+
+    if skipped and not allow_missing:
+        typer.echo(
+            f"\n{len(skipped)} figure(s) could not be drawn: {', '.join(skipped)}.\n"
+            "Pass --allow-missing to accept that, or supply the missing record. A plotting "
+            "command that exits 0 having drawn nothing is the third zero-work success.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    if not drawn:
+        typer.echo("no figures were drawn at all", err=True)
+        raise typer.Exit(code=1)
+
+
+# THE GUARD STAYS LAST IN THIS FILE, and that is load-bearing rather than stylistic.
+#
+# Under `python -m admet.cli` the module executes top to bottom, so `app()` runs at the point
+# this guard sits. Anything defined BELOW it -- a @*_app.command appended to the end of the
+# file, which is the natural place to add one -- is never registered on that entry point, and
+# the command reports `No such command`. The console script does not show this: it imports the
+# module fully and then calls `app()`, so every command is present and the bug is invisible.
+#
+# `feasibility plots` was added below the guard on 2026-12-29 and worked perfectly via
+# `admet feasibility plots` while being unreachable via `python -m`. CLAUDE.md §7 lists the
+# missing guard as one of the six things that never ran; this is its mirror image, and the
+# subprocess test is what caught it (tests/test_feasibility_plots.py).
+
 if __name__ == "__main__":  # pragma: no cover - exercised by `python -m admet.cli`
     # Without this, `python -m admet.cli eval leaderboard ...` imports the module, runs nothing
     # and exits 0 -- a plausible invocation that silently succeeds while doing no work. Found on

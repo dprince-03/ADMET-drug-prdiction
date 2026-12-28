@@ -2037,6 +2037,8 @@ ranking property — length-normalisation's `alpha`, or the model's own probabil
 truncation one. Corroborated independently: every beam returned the full width of 10 (`min 10`),
 which the old rule could not do. So **29.9% is not a decoder artefact.**
 
+![the beam-termination fix, and the residual audit](../ml/results/figures/feasibility_beam_fix.png)
+
 It also bounds the remaining headroom. The gold answer sits in the beam below rank 1 in 31 of 800
 cases, so perfectly re-ranking this failure mode would add at most **~3.9 points** of top-1 — short
 of the 7.4 needed to reach the weakest published baseline. Re-ranking is not where the gap lives.
@@ -2047,6 +2049,22 @@ of the 7.4 needed to reach the weakest published baseline. Re-ranking is not whe
 **Run 2026-12-28.** Model: 25.0M-parameter LSTM seq2seq, trained from scratch on the canonical
 USPTO-50k partition, best epoch 20 of 31, validation loss 0.8720, no pretraining, no data
 augmentation, no reaction-class input, beam width 10.
+
+## The training run, which the previous one left no trace of
+
+![feasibility training curve](../ml/results/figures/feasibility_training.png)
+
+Best epoch 20, validation loss 0.8720, early stopping at epoch 30 (`epochs_run` 31 = 20 + patience
+10 + 1). The curve is here because the *previous* feasibility run produced none:
+`pl.Trainer(logger=False)` with `save_top_k=1` meant a single checkpoint filename was the entire
+surviving trace, so "where did training stop" could only be answered by callback arithmetic.
+
+It also settles a question that arithmetic could only infer. The premise that training stopped
+while validation loss was "still falling from 0.9182" is visibly wrong: the curve flat-lines from
+roughly epoch 15 and ticks **up** after 20. Epoch 20 is the *best* epoch, not the stopping epoch,
+and the ten epochs that follow it are the patience window elapsing.
+
+---
 
 ## The headline, and it is a loss
 
@@ -2066,6 +2084,8 @@ setting** and 23.0 below the best. Reported as a loss, per CLAUDE.md §4.
 | Graph2SMILES D-GAT (Tu & Coley 2021) | graph-to-sequence | 51.2 | 66.3 | 70.4 | 73.9 |
 | GLN (Dai et al. 2019) | template + conditional graph logic | 52.5 | 69.0 | 75.6 | 83.7 |
 | Graph2SMILES D-GCN (Tu & Coley 2021) | graph-to-sequence | 52.9 | 66.5 | 70.0 | 72.9 |
+
+![top-k against published baselines](../ml/results/figures/feasibility_topk.png)
 
 All baselines are the **reaction-class-unknown** setting, and every figure was extracted locally
 from the paper PDF — see `ml/results/uspto50k_published_baselines.json` and "Provenance" below.
@@ -2171,6 +2191,8 @@ Measured by `ml/scripts/catalogue_ceiling.py`, recorded in `ml/results/catalogue
 the catalogue's, and no model can raise it. The 9 `feasible` verdicts are cases where the model
 proposed something *simpler* than the recorded truth that happened to be in ZINC — not evidence
 about purchasability.
+
+![verdict distribution and the catalogue ceiling](../ml/results/figures/feasibility_verdict.png)
 
 The cause is a category error in the stand-in, which `from_zinc_corpus` announces on load: ZINC is
 a **screening library** — drug-like molecules you would assay — where a reagent catalogue holds the

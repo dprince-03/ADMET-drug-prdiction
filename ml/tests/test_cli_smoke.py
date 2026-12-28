@@ -364,6 +364,31 @@ SMOKE: dict[Command, Smoke] = {
         success=None,
         note="Needs a trained checkpoint, which no test produces yet.",
     ),
+    ("feasibility", "plots"): Smoke(
+        failing=[
+            "feasibility",
+            "plots",
+            "--metrics",
+            "{missing}",
+            "--card",
+            "{missing}",
+            "--results",
+            "{missing}",
+            "--baselines",
+            "{missing}",
+            "--audit",
+            "{missing}",
+            "--ceiling",
+            "{missing}",
+            "--out",
+            "{tmp}/figures",
+        ],
+        success=None,
+        note="The success path needs six committed records, so it is driven over fixtures in "
+        "tests/test_feasibility_plots.py rather than here. The failing path is the one that "
+        "matters at this level: with every record absent the command must exit non-zero rather "
+        "than draw nothing and report success.",
+    ),
     ("stage1", "corpus"): Smoke(
         failing=["stage1", "corpus", "--raw", "{missing}", "--out", "{tmp}/corpus.parquet"],
         success=_success_stage1_corpus,
@@ -575,3 +600,62 @@ def test_eval_ablation_dry_run_names_the_outstanding_work(tmp_path: Path) -> Non
     assert "admet train model --model gnn_lstm" in result.output
     # gnn is complete for every endpoint at these seeds, so it has nothing outstanding.
     assert "--model gnn --dataset" not in result.output, result.output
+
+
+# --------------------------------------------------------------------------------------------
+# Entry-point parity. Added 2026-12-29 after `feasibility plots` was unreachable via `python -m`.
+#
+# The command had been appended to the end of cli.py -- the natural place -- which is BELOW the
+# `if __name__ == "__main__"` guard. Under `python -m` the module runs top to bottom, so `app()`
+# fired before the command was registered and the CLI reported `No such command`. The console
+# script imports the module fully first, so `admet feasibility plots` worked and the bug was
+# invisible from the way a developer actually runs it.
+#
+# CLAUDE.md §7 lists the MISSING guard as one of the six things that never ran. This is its mirror
+# image: a guard in the wrong place silently truncates the command set on one entry point only.
+# --------------------------------------------------------------------------------------------
+
+
+def _registered_commands() -> list[tuple[str, ...]]:
+    """Every (group, command) pair the app has, read from the app rather than listed by hand."""
+    from admet.cli import app
+
+    found: list[tuple[str, ...]] = [(info.name or "",) for info in app.registered_commands]
+    for group in app.registered_groups:
+        name = group.name or ""
+        typer_instance = group.typer_instance
+        if typer_instance is None:  # pragma: no cover - defensive
+            continue
+        found.extend((name, info.name or "") for info in typer_instance.registered_commands)
+    return [path for path in found if all(part for part in path)]
+
+
+def test_the_app_registers_commands_at_all() -> None:
+    """The must-pass case. An empty list would make the parity test below vacuously true."""
+    commands = _registered_commands()
+
+    assert len(commands) > 5, f"only found {commands}; the reflection is probably wrong"
+    assert ("feasibility", "plots") in commands
+
+
+@pytest.mark.parametrize("path", _registered_commands(), ids=lambda path: "-".join(path))
+def test_every_command_is_reachable_through_python_dash_m(path: tuple[str, ...]) -> None:
+    """`python -m admet.cli <group> <command> --help` must resolve for every registered command.
+
+    This is the check that would have failed on `feasibility plots`. It is parametrised over the
+    app's own registry rather than a hand-written list, so a command added below the guard in
+    future fails here without anyone remembering to add it.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "admet.cli", *path, "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert "No such command" not in result.stderr, (
+        f"`python -m admet.cli {' '.join(path)}` cannot see the command. It is almost certainly "
+        'defined BELOW the `if __name__ == "__main__"` guard in cli.py, which runs app() before '
+        f"the definition is reached.\n{result.stderr}"
+    )
+    assert result.returncode == 0, result.stderr
