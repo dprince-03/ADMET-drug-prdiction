@@ -153,6 +153,19 @@ The model emits ten candidate reactant sets. Turning those into a flag:
 Three outcomes, not two. **"Unknown" is a real answer** and must be surfaced as such; collapsing it
 into "infeasible" would claim knowledge the model does not have.
 
+> **Amended 2026-12-28 by [ADR-0016](adr/0016-two-way-feasibility-verdict.md): what SHIPS is
+> two-way.** The three-way grading below is correct and still returned — but only when a
+> building-block catalogue is actually supplied. With none supplied, which is the shipping
+> configuration, the verdict is `route_proposed` or `unknown`.
+>
+> Measured over 4,907 test products: `feasible` fired 9 times (0.18%), and the cause is the
+> catalogue rather than the model — **0 of 2,000 ground-truth reactant sets** are wholly in the
+> stand-in catalogue, so a *perfect* prediction is bucketed `one_step_short` 2,000 times out of
+> 2,000 (`test_a_catalogue_that_misses_the_truth_is_unreachable`). Worse, `one_step_short`'s
+> caveat asserted that a fragment "is not a catalogued building block" — a purchasability claim
+> nothing had evaluated — and it went to 4,885 of 4,907 products. A dead bucket is useless; a
+> mislabelled one is wrong.
+
 | Verdict | Meaning shown to the user |
 |---|---|
 | `feasible` | A one-step route from purchasable material was found |

@@ -1,6 +1,9 @@
 """Top-k beam output -> a feasibility verdict.
 
-Three states only: ``feasible``, ``one_step_short``, ``unknown``. There is deliberately no score
+Three states where a building-block catalogue is supplied -- ``feasible``, ``one_step_short``,
+``unknown`` -- and two where none is: ``route_proposed`` and ``unknown``. The two-way form is what
+ships, because no in-stock catalogue with verifiable provenance is wired in; see ADR-0016. There
+is deliberately no score
 out of ten -- the model performs ONE retrosynthetic step, and a number would imply a confidence
 about full synthesisability that a single step cannot support. ``unknown`` is an honest answer
 and is expected often.
@@ -58,6 +61,15 @@ CAVEATS = {
     "one_step_short": (
         "One retrosynthetic step only. The proposed reactants are chemically plausible but at "
         "least one is not a catalogued building block, so a further step would be needed."
+    ),
+    # The shipping configuration, because no in-stock catalogue is wired in. Saying
+    # `one_step_short` here would assert that a fragment was CHECKED against a catalogue and found
+    # missing -- a purchasability claim nothing evaluated. This caveat says only what was actually
+    # determined: the fragments parse as molecules and the model was confident. See ADR-0016.
+    "route_proposed": (
+        "One retrosynthetic step only. Every proposed reactant parses as a real molecule and the "
+        "model was confident, but no purchasability check was performed -- whether these are in "
+        "stock is not known."
     ),
     "unknown": (
         "The model produced no valid disconnection it was confident in. This is an honest "
@@ -160,10 +172,29 @@ def score_beam(
             best_plausible = canonical
 
     if best_plausible is not None:
+        # TWO-WAY WHEN THERE IS NO CATALOGUE, and the distinction is not cosmetic.
+        #
+        # `one_step_short` means "checked against a catalogue, at least one fragment missing".
+        # With no catalogue nothing was checked, so returning it would be a claim about
+        # purchasability that no code evaluated -- and it was returned for 4,894 of 4,907 test
+        # products on 2026-12-28, each carrying a caveat asserting a check that never ran.
+        #
+        # Measured the same day: with the project's stand-in catalogue, 0 of 2,000 GROUND-TRUTH
+        # reactant sets are wholly catalogued, so `feasible` is unreachable even for a perfect
+        # prediction (scripts/catalogue_ceiling.py). A free in-stock catalogue with a pinned,
+        # verifiable download could not be confirmed to exist, so the honest verdict is two-way
+        # with labels that say what was determined, not three-way with one bucket dead and
+        # another mislabelled.
+        # `building_blocks is None`, not `if catalogue` -- an EMPTY frozenset is a catalogue that
+        # was supplied and checked, and "nothing is stocked" honestly supports one_step_short.
+        # Truthiness collapses the two, since `catalogue = building_blocks or frozenset()` makes an
+        # empty catalogue indistinguishable from an absent one, and that is the whole distinction
+        # this verdict turns on.
+        verdict = "route_proposed" if building_blocks is None else "one_step_short"
         return FeasibilityVerdict(
-            verdict="one_step_short",
+            verdict=verdict,
             reactants=best_plausible,
-            caveat=CAVEATS["one_step_short"],
+            caveat=CAVEATS[verdict],
         )
 
     return FeasibilityVerdict(verdict="unknown", reactants=[], caveat=CAVEATS["unknown"])

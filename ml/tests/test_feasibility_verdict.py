@@ -28,6 +28,7 @@ import pytest
 
 from admet.feasibility.beam import BEAM_WIDTH, Beam
 from admet.feasibility.scoring import (
+    CAVEATS,
     MAX_BEAM_RANK,
     MIN_CONFIDENCE,
     UNKNOWN_RATE_DISCLOSE,
@@ -250,3 +251,58 @@ def test_the_verdict_is_reached_by_the_pipeline_not_only_by_tests() -> None:
     assert "score_beam(" in source, "the evaluation must compute the verdict it promises"
     assert "candidates_from_beam(" in source, "and it must convert the scale on the way in"
     assert "verify_decode(" in source, "and it must check the decode before reporting it"
+
+
+# --------------------------------------------------------------------------------------------
+# The two-way verdict. Added 2026-12-28 after the catalogue ceiling was measured.
+#
+# `one_step_short` asserts "checked against a catalogue, at least one fragment missing". With no
+# catalogue nothing is checked, so returning it is a purchasability claim no code evaluated -- and
+# it was returned for 4,894 of 4,907 test products, each carrying that caveat.
+# --------------------------------------------------------------------------------------------
+
+
+def test_without_a_catalogue_the_verdict_does_not_claim_a_check_that_never_ran() -> None:
+    """The shipping configuration. No catalogue means no purchasability claim."""
+    candidates = [Candidate(reactants="CCO.CCN", confidence=0.6)]
+
+    verdict = score_beam(candidates)
+
+    assert verdict.verdict == "route_proposed"
+    assert "no purchasability check was performed" in verdict.caveat
+    assert "not a catalogued building block" not in verdict.caveat
+
+
+def test_with_a_catalogue_the_three_way_distinction_is_preserved() -> None:
+    """The must-pass case for the other branch: supplying a catalogue must still grade against it.
+
+    If this failed, the two-way change would have silently removed the `feasible` capability
+    rather than stopping it from being misreported.
+    """
+    candidates = [Candidate(reactants="CCO.CCN", confidence=0.6)]
+
+    stocked = score_beam(candidates, building_blocks=frozenset({"CCO", "CCN"}))
+    partial = score_beam(candidates, building_blocks=frozenset({"CCO"}))
+
+    assert stocked.verdict == "feasible"
+    assert partial.verdict == "one_step_short"
+    assert "not a catalogued building block" in partial.caveat
+
+
+def test_unknown_is_unchanged_by_the_two_way_move() -> None:
+    """An honest absence stays an honest absence in both configurations."""
+    hopeless = [Candidate(reactants="this-is-not-a-molecule", confidence=0.9)]
+
+    assert score_beam(hopeless).verdict == "unknown"
+    assert score_beam(hopeless, building_blocks=frozenset({"CCO"})).verdict == "unknown"
+
+
+def test_every_verdict_string_has_a_caveat() -> None:
+    """A verdict with no caveat reaches a user as a bare claim.
+
+    Pinned rather than assumed, because adding a fourth verdict string without a matching caveat
+    would raise KeyError at serve time -- in the branch least likely to be exercised in testing.
+    """
+    for name in ("feasible", "one_step_short", "route_proposed", "unknown"):
+        assert name in CAVEATS, f"{name} has no caveat"
+        assert CAVEATS[name].strip(), f"{name} has an empty caveat"

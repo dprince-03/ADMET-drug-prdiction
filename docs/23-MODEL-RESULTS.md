@@ -1984,6 +1984,66 @@ guard. Coverage caught some. An execution test would have caught all six.
 
 # Feasibility: one-step retrosynthesis top-k on USPTO-50k
 
+## Read this first: every number below would have been 0.0000, and four gates said the code was fine
+
+The strongest evidence in this repository for why [CLAUDE.md §7 and §7b](../CLAUDE.md) exist is not
+an argument. It is this:
+
+| | |
+|---|---|
+| the defect | `beam_search` stopped on `len(finished) >= width` |
+| what it did | the decoder emits `<eos>` as soon as **one** reactant looks like a complete answer, so ten short single-fragment hypotheses accumulated within a few steps and the search stopped there — never exploring past the first reactant |
+| the consequence | **77% of USPTO-50k targets have two reactants**, so exact-match top-k was *arithmetically impossible* for three quarters of the split |
+| the model | **fine.** 94% validation token accuracy, 0.8720 validation loss |
+| what the gates said | `ruff` clean, `mypy` clean, unit tests passing, and the beams were *chemically correct* — just half an answer each |
+| measured, same checkpoint | top-1 **0.0000 → 0.2917**, top-10 **0.0000 → 0.5833**, invalid rate **0.650 → 0.160**, top-1 beams containing a `.` **12% → 65%** |
+
+Three details make this worth putting above the results rather than in a changelog.
+
+**It was invisible to every kind of test the repository had.** Not a type error, not a lint
+violation, not a wrong return value — `beam_search` returned exactly what its signature promised.
+The defect was in **when the loop stopped**, which no import-and-assert test can observe. §7's
+question answers it exactly: delete the body of the stopping condition and nothing fails for weeks.
+
+**It defeated its own safeguard.** `Beam.score` applies length normalisation *precisely* so the
+search does not prefer one-reactant answers, and its docstring says so in those words. The ranking
+was correct. The termination condition overrode it and threw the answer away. A safeguard one layer
+away from the thing that defeats it is not a safeguard.
+
+**It surfaced only because §7b forced the command to complete.** `admet feasibility evaluate` wrote
+no result file — it printed to stdout and exited 0 — so the command had never been run to
+completion and `beam.py`'s stopping rule had never executed against a real decoder. And
+`top_k_accuracy([], [])` returns, verified by running it, `top-1 0.0000 | … | invalid 0.0000 (n=0)`
+with exit status 0: **a perfect validity score for decoding nothing.** Making the command write and
+verify an artefact is the only reason the zero became visible. The rule found the bug; review did
+not.
+
+### And the fix went all the way, which was checked rather than assumed
+
+A 12% → 65% correction is large enough that "large" and "complete" needed separating — roughly 12
+points of targets still receive a single-fragment top-1 against a multi-fragment reference, which
+is the old bug's exact symptom. One observable distinguishes the causes: for those residual cases,
+does a multi-fragment candidate appear *anywhere* in the beam? Measured over 800 products by
+`ml/scripts/beam_fragment_audit.py` (`test_a_beam_that_reaches_multi_fragment_answers_is_a_ranking_problem`):
+
+| | count | share |
+|---|---:|---:|
+| residual: multi-fragment reference, single-fragment top-1 | 108 / 800 | 13.5% |
+| **… with a multi-fragment candidate elsewhere in the beam** | **104 / 108** | **96.3%** |
+| … with the *gold* answer somewhere in the beam | 31 / 108 | 28.7% |
+
+**The search reaches two-fragment answers and ranks a one-fragment answer above them.** That is a
+ranking property — length-normalisation's `alpha`, or the model's own probabilities — not a
+truncation one. Corroborated independently: every beam returned the full width of 10 (`min 10`),
+which the old rule could not do. So **29.9% is not a decoder artefact.**
+
+It also bounds the remaining headroom. The gold answer sits in the beam below rank 1 in 31 of 800
+cases, so perfectly re-ranking this failure mode would add at most **~3.9 points** of top-1 — short
+of the 7.4 needed to reach the weakest published baseline. Re-ranking is not where the gap lives.
+
+---
+
+
 **Run 2026-12-28.** Model: 25.0M-parameter LSTM seq2seq, trained from scratch on the canonical
 USPTO-50k partition, best epoch 20 of 31, validation loss 0.8720, no pretraining, no data
 augmentation, no reaction-class input, beam width 10.

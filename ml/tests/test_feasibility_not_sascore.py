@@ -136,7 +136,7 @@ def test_tokeniser_agrees_with_the_molecule_tokeniser() -> None:
 def test_verdict_has_no_numeric_score() -> None:
     """One retrosynthetic step cannot support a number about full synthesisability."""
     verdict = score_beam([Candidate(reactants="CCO.CCN", confidence=0.9)])
-    assert verdict.verdict in {"feasible", "one_step_short", "unknown"}
+    assert verdict.verdict in {"feasible", "one_step_short", "route_proposed", "unknown"}
     assert not hasattr(verdict, "score")
     assert verdict.caveat
 
