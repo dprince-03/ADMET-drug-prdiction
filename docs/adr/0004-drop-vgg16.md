@@ -1,6 +1,13 @@
 # ADR-0004 — Drop VGG16; small CNN on fingerprints instead
 
-**Status:** Accepted · **Date:** 2026-12-23
+**Status:** Accepted, amended by [ADR-0014](0014-no-third-party-weights.md) · **Date:** 2026-12-23
+
+> **Amendment, 2026-12-25.** Rejecting VGG16 stands. The replacement does not: a CNN over a
+> fingerprint reshaped to 32x64 assumes spatial locality that a folded fingerprint does not
+> have -- adjacent bits are unrelated hashes. The branch now reads RDKit-rendered 2D
+> depictions, which do have spatial structure, with its own stage-1 training on rendered ZINC
+> molecules. The descriptor MLP keeps a separate path into fusion. See
+> [ADR-0014](0014-no-third-party-weights.md) and [21-STRATEGY](../21-STRATEGY.md) section 5.
 
 ## Context
 

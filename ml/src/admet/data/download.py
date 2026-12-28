@@ -153,12 +153,20 @@ def download_all(raw_dir: Path, force: bool = False, skip_preflight: bool = Fals
         if archive.exists():
             archive.unlink()
 
-    if not skip_preflight:
+    # Preflight only when a download would actually happen. PyTDC skips the network entirely when
+    # the extracted directory is present ("Found local copy..."), so checking the source first
+    # would make an offline, already-populated raw layer fail for no reason -- which is precisely
+    # the situation during a multi-week Dataverse outage.
+    have_local = (raw_dir / GROUP_DIR).is_dir() and any((raw_dir / GROUP_DIR).iterdir())
+    if have_local:
+        logger.info("Found a local copy at %s; no download needed.", raw_dir / GROUP_DIR)
+    elif not skip_preflight:
         preflight()
 
     from tdc.benchmark_group import admet_group
 
-    logger.info("Downloading the TDC ADMET benchmark group into %s", raw_dir)
+    if not have_local:
+        logger.info("Downloading the TDC ADMET benchmark group into %s", raw_dir)
     group = admet_group(path=str(raw_dir))
 
     names = sorted(group.dataset_names)

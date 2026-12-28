@@ -7,6 +7,29 @@ blamed on the model in phase 4.
 No calendar dates — the schedule depends on hours per week, which is still open. Effort estimates
 assume prior PyTorch familiarity; add roughly 50% if PyTorch Geometric is new.
 
+## Status, 2026-12-25
+
+| Phase | Code | Results | Gate |
+|---|---|---|---|
+| 1 Data pipeline | complete | 22 endpoints cleaned, featurised, 5 seeds | **9/9 PASS** |
+| 2 Baseline | complete | untuned 22/22; tuned 16/22 and running | **18/22 within 15%** |
+| 3 GNN | complete | 9/22 endpoints, 5 seeds each | **on the line: 3 wins of 9** |
+| 4 Other branches | complete | dnn 7/22, gnn_lstm 1/22; lstm, cnn not started | pending |
+| 5 Fusion + stage-1 | code complete, untrained | corpus built; objectives verified at chance | pending |
+| 6 Serving | export, service and domain verdict complete | 22 endpoints calibrated | — |
+| Feasibility | complete, untrained | 49,607 reactions parsed | — |
+
+"Code complete" means written, type-checked, unit-tested and smoke-trained — not that the
+reported experiment has been run. The ablation grid needs tens of hours of wall-clock for the scratch regime
+([21-STRATEGY](21-STRATEGY.md) §8), so results arrive well after the code does, and the two are
+tracked separately here on purpose.
+
+**Phase 3's gate is the live question.** It asks the GNN to beat or match the baseline on at
+least a third of endpoints. At 3 of 9 it is exactly on the line, and two of those three wins sit
+inside one standard deviation. Worse for the architecture: on the 7 endpoints where both have
+five seeds, the plain-fingerprint `dnn` control beats the GNN **7-0** at matched parameter count.
+See [23-MODEL-RESULTS](23-MODEL-RESULTS.md).
+
 ---
 
 ## Phase 1 — Data pipeline
@@ -82,24 +105,36 @@ work.
 
 ---
 
-## Phase 5 — Fusion
+## Phase 5 — Fusion and stage-1 training
+
+The phase that carries the project's research question.
 
 **Deliverables**
 
-- Gated fusion, encoders frozen, then end to end at 0.1× learning rate
-- Full ablation grid: 5 configurations × 22 endpoints × 5 seeds
+- Gated fusion over **four** paths: GNN, LSTM, image CNN, descriptor MLP
+- ZINC-250k corpus prepared: graphs, SMILES, rendered images; checked against TDC test splits
+- Three stage-1 objectives implemented and trained — masked atoms, next-token, contrastive images
+- Stage-1 checkpoints in `ml/artifacts/stage1/`, each with a card
+- SMILES augmentation in stage-2 training, test-time augmentation at inference
+- Full ablation grid: **6 configurations × 2 regimes × 22 endpoints × 5 seeds = 1,320 runs**
 - Gate values extracted per endpoint
-- `results/ablation.parquet`, `results/gates.parquet`
+- `ml/results/ablation.parquet`, `ml/results/gates.parquet`
 - Error analysis on the three worst endpoints
 
 **Gate**
 
-- The grid is complete
+- The grid is complete **in both regimes**
+- Stage-1 versus from-scratch is reported per endpoint, whichever way it falls
 - The gate heatmap is produced
-- Losses are reported as losses
+- Losses are reported as losses, and endpoints at their data ceiling are named as such
 
-**Optional extensions, in priority order:** AttentiveFP or Chemprop-style message passing;
-multi-task joint training across the 22 heads; self-supervised pretraining on ChEMBL or ZINC-250k.
+**Cost:** two to three weeks part-time on top of the original phase 5. Most individual runs are
+minutes; the grid is an overnight job, not new hardware.
+
+**Escalation, only if stage-1 demonstrably helps:** ChEMBL's 2.4M instead of ZINC's 250k. A week of
+nights rather than one.
+
+See [21-STRATEGY](21-STRATEGY.md) and [ADR-0014](adr/0014-no-third-party-weights.md).
 
 ---
 
@@ -107,7 +142,7 @@ multi-task joint training across the 22 heads; self-supervised pretraining on Ch
 
 **Deliverables**
 
-- `ml/server/`: FastAPI inference service loading a pinned release
+- `ml/serve/`: FastAPI inference service loading a pinned release
 - `admet export` producing `ml/artifacts/releases/<version>/` with a committed model card
 - `backend/`: Node 22 + Express, plain JavaScript — routes, `ajv` validation against
   `openapi.yaml`, Postgres with plain SQL, Redis cache, batch worker

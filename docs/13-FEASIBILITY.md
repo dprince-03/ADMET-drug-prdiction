@@ -244,3 +244,85 @@ coverage all measured and reported, with the three-way verdict wired into the pr
 
 If the track is not built, the project title and abstract must be narrowed to ADMET alone. Shipping
 the title without the subsystem is the mistake the 2024 version already made.
+
+---
+
+## Implementation note, 2026-12-25
+
+Built and unit-tested; **not yet trained**, because the ablation grid holds the GPU and the two
+jobs would starve each other.
+
+### Data
+
+USPTO-50k from retrosim's distribution (`data_processed.csv`, 50,016 atom-mapped reactions). The
+GLN, RetroXpert and Retroformer mirrors all 404 as of this date.
+
+Preprocessing follows §3. Drop counts, written to `data/logs/uspto_drops.csv`:
+
+| Reason | Count |
+|---|---:|
+| unparseable | 0 |
+| product equals reactants | 0 |
+| more than 2 reactants | 91 |
+| over 150 tokens | 5 |
+| duplicate (product, reactants) | 313 |
+| **kept** | **49,607** |
+
+Split 39,683 / 4,926 / 4,998.
+
+**The split is keyed on the product, not the reaction id.** USPTO contains the same molecule
+reached by different routes, and an id-keyed split separates those across train and test — the
+model would then see a test product's answer during training. Keying on the product makes §3
+step 5 true by construction, and it is still asserted afterwards so a later change to the rule is
+caught here rather than in the results.
+
+Measured, so the claim carries its size: an id-keyed split would have leaked 20 products, 0.4% of
+its test set. Small. The fix is free and structural, which is the only reason it was worth making.
+
+### Deviation from §3, recorded rather than hidden
+
+§3 says to use the **published** split so numbers are comparable. This is **our own**. The text
+mirrors of the canonical Liu et al. partition all 404, and the one surviving copy (rxn-ebm) ships
+as a Python pickle — unpickling a downloaded file executes whatever it contains, so it was not
+used.
+
+**Consequence: top-k from this split is not directly comparable with published USPTO-50k
+numbers.** `load_uspto`'s docstring carries the warning. Adopting the canonical split is open.
+
+### Model
+
+25.0M parameters at the sizes §5 specifies — shared 256 embedding, 3-layer bidirectional encoder
+at 512 per direction, 3-layer attention decoder with Luong general attention and input feeding.
+
+Smoke-trained on the GPU to confirm it learns: 2,000 reactions, 6 epochs, a cut-down 2.4M version
+reached validation token accuracy 0.503 against 0.017 chance, loss 2.17 against ln(58) = 4.06.
+
+Three things that would have trained through silently, now tested:
+
+- **Packed sequences in the encoder.** Without them the final state is the state after a run of
+  `<pad>`, so a molecule's representation depends on what else was in its batch.
+- **Attention masks padding before the softmax.** Zeroing after leaves the weights not summing to
+  one, scaling every context vector by how much padding its row carried.
+- **Beam search prunes on the same length-normalised score it ranks by.** Pruning on the raw sum
+  while ranking normalised discards, mid-search, exactly the longer hypotheses normalisation
+  exists to keep. The bias is specific here: unnormalised search prefers one-reactant answers, and
+  two-reactant reactions are 71% of USPTO-50k.
+
+### Verdict logic
+
+`score_beam` scans the **whole beam** for a fully purchasable candidate before settling for a
+plausible one, per §6. An earlier version judged only the top-scoring valid candidate, which
+reported `one_step_short` whenever the best candidate needed further synthesis and the third-best
+was sitting in a catalogue.
+
+The building-block catalogue is canonicalised on load. `OCC` and `CCO` are one molecule, and a
+textual membership test would call purchasable reactants unavailable, biasing every verdict
+towards `one_step_short` by an amount nobody could see.
+
+### Commands
+
+```bash
+admet feasibility data                      # parse USPTO-50k
+admet feasibility train                     # train the seq2seq
+admet feasibility evaluate --checkpoint ... --vocab ...
+```

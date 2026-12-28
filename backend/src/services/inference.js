@@ -1,4 +1,4 @@
-// The resilient client for ml/server: timeout, retry, circuit breaker, concurrency semaphore.
+// The resilient client for ml/serve: timeout, retry, circuit breaker, concurrency semaphore.
 //
 // Each of those four exists for a specific failure. The timeout stops a slow model from holding
 // an Express connection open indefinitely. The retry covers a restarting container. The breaker

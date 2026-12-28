@@ -19,7 +19,7 @@ It does not. Three processes:
 | Process | Language | Responsibility |
 |---|---|---|
 | `backend/` | Node + Express | The API. Auth, validation, persistence, caching, batch jobs, rate limiting. Owns Postgres and Redis. |
-| `ml/server/` | Python + FastAPI | One endpoint: SMILES in, full profile out. Loads checkpoints at startup. Stateless. No database. |
+| `ml/serve/` | Python + FastAPI | One endpoint: SMILES in, full profile out. Loads checkpoints at startup. Stateless. No database. |
 | `frontend/` | Next.js | Browser client. Talks only to `backend/`. Deployed separately. |
 
 Node calls `POST http://ml-server:8000/infer` over the internal network. The inference service is
@@ -66,7 +66,7 @@ string. That is a rendering concern, it avoids a round trip, and nothing depends
   absorbs repeats.
 - The inference service must be health-checked and must fail closed: if it is down, the API returns
   503 for prediction routes while continuing to serve cached results and job status.
-- `ml/server/` may import `admet.models`, `admet.featurisers`, `admet.chem` and
+- `ml/serve/` may import `admet.models`, `admet.featurisers`, `admet.chem` and
   `admet.feasibility`, but not Lightning trainers, Optuna, MLflow or `admet.data`. Its image
   installs the inference extra only.
 - The backend never installs Python and never holds a checkpoint. Enforced by

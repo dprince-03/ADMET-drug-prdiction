@@ -61,3 +61,21 @@ empty_scaffold_as_singleton: true
 # Every drop is written to paths.drop_log with its reason. The log is hashed per run (R-4) so
 # a change in the data is visible in the tracker, not just on disk.
 log_drops: true
+
+# ── Cross-split duplicates ───────────────────────────────────────────────────────
+# Standardisation can make two rows identical that TDC supplied as distinct molecules: a
+# tautomer or protonation variant of the same compound, or a parent compound alongside one of
+# its salts. Measured on 2026-12-24 this affects 30 molecules across 7 of the 22 endpoints
+# (ames 1, bbb_martins 2, cyp2c9_veith 4, cyp2d6_veith 4, cyp3a4_veith 4, herg 7,
+# solubility_aqsoldb 8); the other 15 endpoints have none. At raw-SMILES level there is no
+# overlap at all, so this is created by our own standardisation, not present in TDC's split.
+#
+#   drop_from_train — remove the training-side copy, keep test untouched (default)
+#   fail            — raise and stop, treating it as a data error
+#   keep            — keep both, accepting a molecule in train and test
+#
+# `drop_from_train` is the default because the test set is what comparability with the
+# leaderboard depends on (CLAUDE.md §2), so it must not be altered; and because removing a
+# training molecule can only lower our score, never flatter it. `keep` is a genuine leak and
+# exists only to measure how much it inflates a result.
+cross_split_duplicates: drop_from_train

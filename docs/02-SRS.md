@@ -87,7 +87,8 @@ Requirements are numbered and testable. `FR` = functional, `NFR` = non-functiona
 
 | ID | Priority | Requirement |
 |---|---|---|
-| NFR-1 | M | A run shall reproduce to within floating-point tolerance given the same config, seed and environment. |
+| NFR-1 | M | **Scoped 2026-12-28.** A run of a configuration that does not perform message passing at training time shall reproduce **bit-identically** given the same config, seed and environment. Measured: `dnn`, `minimol` at delta `0.000000`. |
+| NFR-1a | M | A run of a configuration that trains a graph shall have its run-to-run variation **measured and reported**. Bit-exactness is not achievable — PyG scatter-add has no deterministic kernel and `warn_only=True` proceeds rather than raising. Observed: `gnn` 0.0220, `fusion_all` 0.0365 roc-auc on `dili`. See [09-EXPERIMENT-PROTOCOL](09-EXPERIMENT-PROTOCOL.md) R-1 and R-7. |
 | NFR-2 | M | No single training run shall require more than 4 GB of GPU memory, of the 6 GB available on the local RTX 3060 Laptop. The 4 GB figure is a deliberate ceiling, not the hardware limit: it leaves headroom for a second process and for thermal headroom on a laptop chassis. Where a model cannot fit, gradient accumulation shall be used rather than raising the requirement. |
 | NFR-3 | M | Full featurisation of the ADMET benchmark group shall complete in under 30 minutes on 2 CPU cores. |
 | NFR-4 | M | Training one endpoint with the full fusion model shall complete in under 30 minutes on the local RTX 3060 Laptop. |

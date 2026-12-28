@@ -44,6 +44,14 @@ Feasibility is the half the 2024 project promised and never built; it has its ow
 | 13 | [Feasibility](docs/13-FEASIBILITY.md) | The retrosynthesis subsystem — data, model, verdicts, evaluation |
 | 14 | [Model artefacts](docs/14-MODEL-ARTIFACTS.md) | Saving trained models: tiers, retention, versioning, model cards |
 | 15 | [Scope and limits](docs/15-SCOPE-AND-LIMITS.md) | What it works on, what it cannot do, what may be claimed |
+| 16 | [Backend](docs/16-BACKEND.md) | Express API: endpoints, name resolution, resilience, error codes |
+| 17 | [Frontend](docs/17-FRONTEND.md) | Next.js app: routes, components, the name-confirmation flow |
+| 18 | [Infra](docs/18-INFRA.md) | Containers, Compose, nginx, deployment scripts |
+| 19 | [Data lifecycle](docs/19-DATA-LIFECYCLE.md) | What is regenerable, what is backed up, what leaves the machine |
+| 20 | [CI](docs/20-CI.md) | Six path-filtered workflows and what each gates |
+| 21 | [Strategy](docs/21-STRATEGY.md) | Two-stage training, per-endpoint targets, where the room actually is |
+| 22 | [Baseline results](docs/22-BASELINE-RESULTS.md) | The XGBoost control across 22 endpoints, beside the published leaderboard |
+| 23 | [Model results](docs/23-MODEL-RESULTS.md) | Generated tables: GNN, DNN and fusion against the baseline |
 | — | [ADRs](docs/adr/) | Architecture decision records, with the reasoning |
 
 ---
@@ -61,10 +69,15 @@ on*, evidenced by an ablation grid and by the learned gate weights of a three-br
 ## Repository layout
 
 A monorepo of six directories: `ml/` (Python), `backend/` (Node + Express), `frontend/` (Next.js),
-`infra/`, `data/` and `docs/`. No TypeScript anywhere. Phases 1–5 touch only `ml/`; the rest stay
-empty until phase 6. The layout is in [08-REPO-STRUCTURE](docs/08-REPO-STRUCTURE.md); the reasoning
-is in [ADR-0008](docs/adr/0008-monorepo-shape.md) and
+`infra/`, `data/` and `docs/`. No TypeScript anywhere. The layout is in
+[08-REPO-STRUCTURE](docs/08-REPO-STRUCTURE.md); the reasoning is in
+[ADR-0008](docs/adr/0008-monorepo-shape.md) and
 [ADR-0009](docs/adr/0009-node-backend-python-inference.md).
+
+The repository was scaffolded directly in the product monorepo layout, so all six directories exist
+now and the phase-6 migration will not happen. The modelling work in phases 1–5 still happens
+entirely inside `ml/`; `backend/` and `frontend/` hold their scaffold and are not on the critical
+path until phase 6.
 
 Python lives only inside `ml/`. The Node backend never loads a model — it calls a small Python
 inference service over the internal network.
@@ -76,20 +89,62 @@ rented compute is required for any part of this project.
 
 ## Quick start
 
+Dependencies are managed with [uv](https://docs.astral.sh/uv/), not pip — the lockfile is committed
+and pinned (R-3 in [09-EXPERIMENT-PROTOCOL](docs/09-EXPERIMENT-PROTOCOL.md)).
+
 ```bash
 git clone <repo> && cd ADMET-drug-prdiction/ml
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+uv sync --extra dev                 # creates .venv from the committed lockfile
 
-admet data download          # pull the TDC ADMET benchmark group
-admet data prepare           # clean, canonicalise, featurise to disk
-admet train baseline         # XGBoost control, all 22 endpoints
-admet train model --config configs/train.yaml
-admet eval ablation          # the full grid
+uv run admet data download          # pull the TDC ADMET benchmark group into ../data/raw
+uv run admet data prepare           # clean, canonicalise, featurise to disk
+uv run admet data gate              # phase 1 gate checks; non-zero on failure
+uv run admet baseline               # XGBoost control, all 22 endpoints
+uv run admet train model data=bbb_martins model=fusion_all seed=0
+uv run admet eval ablation          # the full grid
 ```
+
+Every run is a Hydra config, never an edited module. Options are group overrides
+(`data=`, `model=`, `trainer=`), not flags — see
+[09-EXPERIMENT-PROTOCOL](docs/09-EXPERIMENT-PROTOCOL.md). From the repository root, `make help`
+lists the equivalent targets across all three toolchains.
+
+> **`torch` is pinned below 2.16.** Version 2.16 removed `torch.jit.script` from the public
+> namespace and `torch-geometric` 2.8.1 — the latest release — calls it at import. The cap is
+> recorded with its reasoning in `ml/pyproject.toml` and should be lifted once PyG supports 2.16.
+> CUDA support is unaffected.
 
 ## Status
 
-Pre-implementation. Documentation complete, directory scaffold in place, no code written yet.
-`ml/pyproject.toml`, the Hydra configs and `backend/openapi.yaml` do not exist yet, so the quick
-start above does not run.
+**Phase 1 — data pipeline, complete and gated.** All 22 endpoints clean, featurise and pass the
+phase 1 gate. Phase 2 (the XGBoost control) is next.
+
+| Area | State |
+|---|---|
+| Documentation | Complete — 20 documents and 11 ADRs |
+| Scaffold | All six directories, with module responsibilities and boundary tests stubbed |
+| Environment | `uv sync` reproducible; GPU verified (CUDA available on the RTX 3060) |
+| Hydra configs | `paths`, `clean`, `featuriser`, `tracking` groups, plus 22 endpoint configs generated from PyTDC's own metadata |
+| Raw data | All 22 TDC benchmarks in `data/raw/`, hash-verified — see the provenance note below |
+| `admet data download` | Implemented, with a source preflight and archive validation |
+| Cleaning | Implemented — parse, salt-strip, neutralise, canonicalise, InChIKey, dedupe, scaffold, tag; 883 drops across 22 endpoints, every one with a reason and the row arithmetic asserted |
+| Featurisers | Implemented — graph (GINE), chemistry-aware tokens, ECFP4, RDKit descriptors |
+| Splits | Implemented — TDC's split used as supplied; scaffold-disjoint validation carved per seed |
+| Phase 1 gate | **9/9 passing** (`admet data gate`) |
+| Models, baseline, feasibility, serving | **Not implemented** |
+| Tests | 66 passing, 6 declared-pending (`xfail`) for phase 3+ behaviour. The founding rule — no label is a computed quantity — is enforced by test, including a ridge probe that fails if any endpoint's labels are recoverable from RDKit descriptors |
+| CI | Six workflows, all green. Unimplemented behaviour is declared pending (`xfail` / `todo`), not silently passing |
+
+### Data provenance — read before trusting a number
+
+Harvard Dataverse, the sole host of every TDC dataset, is offline for Harvard's winter break and is
+expected back in the week of 4 January 2027. `admet data download` therefore cannot reach the
+official source, and `data/raw/` was populated from a verbatim mirror instead. The archive and its
+SHA-256 manifest are retained in `data/raw/` for audit, and the evidence that it matches official
+TDC is recorded in [12-RISKS](docs/12-RISKS.md) **R-14** — including the check that carries the
+weight, that 9 of the 22 datasets reproduce TDC's published compound counts exactly once duplicate
+SMILES are collapsed.
+
+Until the official archive is re-downloaded and its hash confirmed, **no result from this data may
+be described as leaderboard-comparable.** R-14 is the only open, currently-realised risk in the
+register.

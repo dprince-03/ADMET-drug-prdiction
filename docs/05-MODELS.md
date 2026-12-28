@@ -1,5 +1,29 @@
 # 05 — Models
 
+> **Revised 2026-12-25.** The GNN branch is **MiniMol**, a published GINE-based foundation model.
+> The no-third-party-weights constraint was built, tested by experiment and withdrawn the same
+> day — see the reversal note in [ADR-0014](adr/0014-no-third-party-weights.md). The LSTM and CNN
+> branches are still trained here. Terminology is unchanged: **stage-1** is pretraining, whoever
+> did it; **stage-2** is fine-tuning on the 22 labelled datasets.
+>
+> **MiniMol's own design is the same finding from the other direction.** It produces embeddings
+> consumed by a simple MLP. That is what our own ablation found: the DNN baseline wins because
+> fingerprints and descriptors are already a good representation, and a GNN trained on 447
+> examples cannot build one. MiniMol supplies the representation; the MLP does the rest.
+>
+> **Retained as configurations, not replaced.** `gnn_scratch` (our GINE, random init — BBB 0.869,
+> clearance 0.404, bioavailability 0.586) and `gnn_ssl` (our GINE, stage-1 on ZINC-250k — BBB
+> 0.897, clearance 0.479) stay in the ablation grid beside `gnn_minimol`. The gap between the
+> second and third quantifies the return on pretraining scale: 250k unlabelled molecules against
+> 6M molecules and ~500M labels.
+>
+> **Architecture findings kept for the write-up.** Depth is irrelevant here (3 vs 5 layers on
+> clearance: 0.4044 vs 0.4042, p=0.989). Capacity helps weakly (14x fewer parameters, +0.0505 on
+> clearance, p=0.091). `bioavailability_ma` is uninformative for architecture work — every
+> configuration landed between 0.543 and 0.586 against a chance level of 0.500. The model
+> memorises 100 molecules to train AUROC 1.0000, so capacity and gradient flow were never the
+> constraint; learning a representation from a few hundred labelled examples is.
+
 Every default below is a starting point written into `configs/`, not a constant in a module.
 
 ---
@@ -83,24 +107,50 @@ SMILES_PATTERN = (
 
 ---
 
-## 4. CNN branch — the fingerprint encoder
+## 4. CNN branch — the image encoder
 
 | Property | Value |
 |---|---|
-| Input A | ECFP4 2048 bits, reshaped to `[1, 32, 64]` |
-| Input B | ~200 RDKit descriptors, standardised |
-| Conv blocks | 3 × (Conv2d 3×3 → BatchNorm → ReLU → MaxPool 2×2) |
-| Channels | 32 → 64 → 128 |
+| Input A | RDKit-rendered 2D depiction, 224×224 greyscale |
+| Input B | ~200 RDKit descriptors, standardised — **its own path into fusion** |
+| Conv blocks | 4 × (Conv2d 3×3 → BatchNorm → ReLU → MaxPool 2×2) |
+| Channels | 32 → 64 → 128 → 128 |
 | Readout A | Global average pool → 128 |
 | Readout B | Descriptor MLP: 200 → 128 → 64 |
-| Fusion | concat(128, 64) → Linear → 128 |
-| Output | `[B, 128]` |
+| Output | image 128, descriptors 64 |
 
-**VGG16 is explicitly not used.** The previous implementation ran VGG16 pretrained on ImageNet over
-224×224 rendered molecule images. ImageNet features encode photographic edges and textures; a line
-drawing of a molecule shares essentially nothing with them, so 138M frozen parameters contribute
-noise. A 3-block CNN trained from scratch on fingerprints has roughly 200k parameters, trains in
-seconds, and sees actual chemistry. See [ADR-0004](adr/0004-drop-vgg16.md).
+```python
+from rdkit.Chem import Draw
+img = Draw.MolToImage(mol, size=(224, 224))
+```
+
+**Stage-1 objective:** contrastive. Two augmented renderings of the same molecule — rotated, jittered
+bond lengths, different drawing conventions — should embed close together; renderings of different
+molecules should not. Two nights including rendering.
+
+**Why not the fingerprint grid.** An earlier version of this plan convolved over an ECFP4 fingerprint
+reshaped to 32×64. A convolution assumes neighbouring values are related, and adjacent bits in a
+folded fingerprint are unrelated hashes — there is no locality to exploit, so the conv layers did
+nothing an MLP would not do better. A rendered depiction has real spatial structure. See
+[ADR-0014](adr/0014-no-third-party-weights.md).
+
+**VGG16 and ImageMol are both excluded.** VGG16 carries ImageNet features that encode photographic
+texture, which transfers nothing to a line drawing. ImageMol is the right architecture but ships
+third-party weights, which this project does not use. The architecture is rebuilt and stage-1 trained
+here. See [ADR-0004](adr/0004-drop-vgg16.md) and [CLAUDE.md](../CLAUDE.md) §1a.
+
+**The descriptor MLP keeps its own path into fusion**, independent of the image CNN. It was carrying
+most of this branch's real contribution — logP, TPSA and rotatable bonds are global properties the
+GNN does not have easily, and they are why the XGBoost baseline is hard to beat. Losing them to an
+image encoder would trade the most complementary signal for the most redundant.
+
+**Honest expectation:** a rendered image is a picture of the graph the GNN already reads directly.
+Expect this branch to be the most redundant of the three. It stays because the three-view comparison
+is the thesis, not because it is expected to win.
+
+> **Note on the fingerprint artefact.** `fingerprints.npy`, written in phase 1 as `[N, 1, 32, 64]`,
+> is not deleted. Flattened, it is the XGBoost baseline's feature matrix and remains correct for it.
+> What changed is that the CNN branch no longer reads it.
 
 ---
 
@@ -108,13 +158,37 @@ seconds, and sees actual chemistry. See [ADR-0004](adr/0004-drop-vgg16.md).
 
 | Property | Value |
 |---|---|
-| Concatenation | 256 + 256 + 128 = 640 |
-| Gate | Linear(640 → 3) → sigmoid; each branch scaled by its weight |
-| Trunk | Linear(640 → 512) → GELU → Dropout(0.2) → Linear(512 → 256) → GELU |
+| Concatenation | 256 (GNN) + 256 (LSTM) + 128 (image) + 64 (descriptors) = **704** |
+| Per-sample gate | Linear(704 → **4**) → sigmoid, **logits zero-initialised** (`test_every_gate_starts_at_one_half`); "what does this molecule need" |
+| Per-endpoint gate | sigmoid(Parameter(**4**)), input-independent (`test_global_gate_is_learned_and_input_independent`); "what does this endpoint depend on" |
+| Path scaling | each path scaled by per-sample × per-endpoint, then branch dropout in training only (`test_branch_dropout_is_training_only`), never dropping every path (`test_branch_dropout_never_drops_every_path`) |
+| Trunk | Linear(704 → 512) → GELU → Dropout(0.2) → Linear(512 → 256) → GELU |
 | Output | `[B, 256]` |
 
-Gate values are stored per batch at evaluation time and averaged per endpoint into
-`results/gates.parquet`.
+**Four paths, not three.** The descriptor MLP is gated independently of the image CNN, so the gate
+analysis can show an endpoint leaning on bulk physicochemical properties *without* that being
+confounded with the image view. Collapsing them would make the most informative column of the
+heatmap unreadable.
+
+**Two gates, not one — changed 2026-12-26.** The earlier design had only the per-sample gate and
+answered the per-endpoint question by averaging it. Measured over 30 `gnn_lstm` runs that gate did
+not weight the paths, it *chose* one: values at 0.0 or 1.0 and almost nowhere between, with a
+different branch winning per seed, and the GNN-winning seeds scoring better on 5 of 5 comparable
+endpoints (p = 0.031). Averaging a bimodal variable reports a mean that describes no molecule in
+the set, so the per-endpoint quantity is now learned as one. Two regularisers oppose the collapse:
+a penalty on `log 2 − H(g)` (`test_penalty_is_zero_when_gates_sit_at_one_half`), and a `mean(z²)` logit
+penalty — the latter because the entropy term's gradient vanishes at full saturation
+(`test_entropy_gradient_vanishes_at_full_saturation`) and can prevent a collapse but not reverse
+one (`test_logit_penalty_still_pulls_a_saturated_gate_back`). Both are
+config knobs (`gate_entropy_weight`, `gate_logit_penalty`, `branch_dropout`); setting the first two
+to 0 reproduces the pre-fix behaviour. See [23-MODEL-RESULTS](23-MODEL-RESULTS.md) for the
+measurement and `src/admet/models/fusion.py` for the reasoning.
+
+Gate values are stored per batch at evaluation time and summarised per endpoint into the run
+record as a **distribution** — mean, p10/p50/p90, the fraction of molecules at each extreme, and
+the saturation fraction that says whether the mean may be read at all (`test_a_bimodal_gate_is_not_summarised_as_its_mean`) — alongside the
+per-endpoint gates. The mean is kept under the bare path name so records written before the change
+stay comparable.
 
 ---
 
@@ -158,6 +232,12 @@ endpoints.
 | Gradient clipping | 1.0 |
 | Precision | bf16 mixed where supported |
 | Seeds | 0, 1, 2, 3, 4 |
+| Stage-2 LR on stage-1 weights | 0.1× the from-scratch rate, encoders frozen for 2 epochs first |
+| Seed ensembling | Average predictions across the 5 seeds for the released model |
+
+**Seed ensembling is for the released model only.** The leaderboard comparison reports mean ± std
+*across* seeds, per TDC's protocol ([06-EVALUATION](06-EVALUATION.md) §1); an ensembled number is not
+comparable with it. Both are reported, labelled, and never mixed in one table.
 
 ---
 

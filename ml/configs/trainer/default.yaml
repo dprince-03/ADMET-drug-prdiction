@@ -1,0 +1,51 @@
+# Lightning Trainer settings. Early stopping and checkpoint selection monitor VALIDATION only
+# (CLAUDE.md §5); the metric name they watch is built from the endpoint's own config, so an
+# endpoint scored by AUPRC is not selected on MAE.
+
+max_epochs: 300
+accelerator: auto
+devices: 1
+precision: bf16-mixed
+
+# ── Early stopping ───────────────────────────────────────────────────────────────
+# Patience is in epochs and is longer than the scheduler's (10), so a plateau gets a reduced
+# learning rate before the run is given up on. Values from 05-MODELS section 7.
+early_stopping: true
+patience: 30
+min_delta: 0.0
+
+# ── Checkpointing ────────────────────────────────────────────────────────────────
+# The best validation checkpoint is what gets tested. Testing the LAST epoch instead would make
+# early stopping pointless and would report a model nobody selected.
+checkpoint: true
+save_top_k: 1
+
+# ── Determinism (R-1) ────────────────────────────────────────────────────────────
+# `warn_only` inside seed_everything: several PyG scatter ops have no deterministic kernel, and
+# raising would make the GNN untrainable.
+#
+# MEASURED 2026-12-27, and the sentence that stood here is FALSE. It read: "R-1's check is
+# run-to-run equality of the reported metric, which survives a non-deterministic scatter." It does
+# not survive. Two runs of the same config and seed on `dili` gave 0.930870 and 0.908913 for the
+# standalone GNN (delta 0.0220) and 0.810000 / 0.846522 for fusion_all (0.0365), while `dnn` and
+# `minimol` -- neither of which runs message passing at train time -- reproduced bit-exactly.
+# R-1 is therefore VIOLATED on the GPU for any config that trains a graph; its test passes only
+# because TINY_TRAINER runs on the CPU, where scatter-add is deterministic.
+# See docs/23-MODEL-RESULTS.md and results/nondeterminism_probe.parquet.
+deterministic: true
+
+# Keep at 0 unless profiling says otherwise. The featurised layer is already in memory after
+# setup(), so workers mostly add process-startup cost and make seeding harder to reason about.
+# Dataloader workers. Purely a throughput setting -- it changes no result. Raised from 0 after
+# the GPU was measured at 0% utilisation while the training process spun at 473% CPU: graph
+# collation in the main process was starving the device.
+num_workers: 2
+batch_size: 64
+
+# Gradient clipping. Molecular graphs vary enormously in size and an occasional large batch of
+# large molecules produces a spike that undoes several epochs of progress.
+gradient_clip_val: 1.0
+
+# A quick shape-and-wiring check before a real run: two batches through train, val and test.
+# `admet train model --smoke` sets this.
+fast_dev_run: false

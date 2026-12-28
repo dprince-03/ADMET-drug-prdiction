@@ -184,7 +184,7 @@ What it does:
 4. Writes `model_card.json` with metrics, git SHA, environment and data hashes.
 5. Refuses to proceed on a dirty working tree, unless `--allow-dirty`.
 
-Loading, in `ml/server/loader.py`: read the card, instantiate each architecture from the recorded
+Loading, in `ml/serve/loader.py`: read the card, instantiate each architecture from the recorded
 config, load weights, load scalers, hold them in memory. One load at startup, never per request.
 
 **Checkpoints are PyTorch files, loaded only from your own `releases/` directory.** Never load a

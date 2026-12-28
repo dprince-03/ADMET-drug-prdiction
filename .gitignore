@@ -12,7 +12,28 @@ data/logs/*
 # ─── Model artefacts ──────────────────────────────────────────────────────────
 # 14-MODEL-ARTIFACTS §2: weights never enter git, cards always do.
 ml/artifacts/runs/
+# Stage-1 and stage-2 checkpoints: regenerable, and hundreds of megabytes. The stage-1 CARDS are
+# committed, because they are the provenance record of what produced a checkpoint (R-2).
+ml/artifacts/checkpoints/
+ml/artifacts/stage1/*.ckpt
+ml/artifacts/stage1/*_vocab.json
+!ml/artifacts/stage1/*_card.json
+# Retrosynthesis (feasibility) checkpoints: 287 MB per epoch-best at hidden_size 512. Same rule.
+# The vocabulary is fitted on the train split and is regenerable from the corpus.
+ml/artifacts/feasibility/*.ckpt
+ml/artifacts/feasibility/checkpoints/
+ml/artifacts/feasibility/vocab.json
+!ml/artifacts/feasibility/*_card.json
+# The MLflow run store. Regenerable, and it grows without bound across sweeps.
+ml/mlruns.db
+ml/mlruns/
 ml/artifacts/releases/*/admet/
+
+# Applicability-domain reference fingerprints: 13.5 MB of training data, regenerable from the
+# featurised folds with `admet eval applicability`. The thresholds JSON is small but is also
+# regenerated, and committing it would let a stale copy outlive the folds it was calibrated from.
+ml/artifacts/reference/
+ml/artifacts/applicability.json
 ml/artifacts/releases/*/baseline/
 ml/artifacts/releases/*/feasibility/
 ml/artifacts/releases/*/preprocessing/
@@ -114,3 +135,9 @@ Thumbs.db
 .claude/.runtime/
 # Auto-saved session state from the anchor-memory plugin — regenerated, never authored.
 .anchor/
+# Per-molecule predictions and per-epoch history ARE committed, on the project owner's
+# instruction: "save every result from the models and algorithms no matter how large they are in
+# size or volume", and "i want everything logged not just the prediction files". They were
+# ignored here on a size assumption that was never checked -- 6.3 MB and 208 KB for the full
+# 110-run MiniMol sweep. Checkpoints remain excluded by *.ckpt: weights never go in, records do.
+.venv-minimol/

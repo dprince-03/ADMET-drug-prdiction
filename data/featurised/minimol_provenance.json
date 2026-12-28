@@ -1,0 +1,123 @@
+{
+  "batch_size": 256,
+  "created_utc": "2026-12-25T20:59:44+00:00",
+  "embedding_dim": 512,
+  "extraction_git_sha": "4231f9dd382fba7dd2827c585c2a14eedf51a80c470dba789b99534e97726607-dirty",
+  "extraction_script": "ml/scripts/extract_minimol.py",
+  "files": {
+    "ames/minimol.npy": {
+      "dim": 512,
+      "n_rows": 7239,
+      "sha256": "0033b7af77231cb388c1f44c34e8a1968a023c9f42e10de777c026ab79017e8a"
+    },
+    "bbb_martins/minimol.npy": {
+      "dim": 512,
+      "n_rows": 1947,
+      "sha256": "a8c85898e5cd6078e469c04956d17e57336d8f9bdc23e9b93f3d308e43be2182"
+    },
+    "bioavailability_ma/minimol.npy": {
+      "dim": 512,
+      "n_rows": 639,
+      "sha256": "ae5fee5a88aeb4eac7affea385dd6170a1740b77fb55bf772f96d47daf11e502"
+    },
+    "caco2_wang/minimol.npy": {
+      "dim": 512,
+      "n_rows": 892,
+      "sha256": "81d218ffec59a85d28c7be639432234e32efa917fa52291e243ef96d5b3da2ba"
+    },
+    "clearance_hepatocyte_az/minimol.npy": {
+      "dim": 512,
+      "n_rows": 988,
+      "sha256": "f70ffc3eb4d0a4b54bed99bd08f76c453525ac2596df9ec0cc0b11c04a6abd3d"
+    },
+    "clearance_microsome_az/minimol.npy": {
+      "dim": 512,
+      "n_rows": 1102,
+      "sha256": "8f603dabc634d8aec58f71ef64e238c83f1a7abf6785966c9543f793578a5768"
+    },
+    "cyp2c9_substrate_carbonmangels/minimol.npy": {
+      "dim": 512,
+      "n_rows": 665,
+      "sha256": "5594a8550386ae0795807c19a8bd5ae58f1677fe016408dd46a00a0cf11fb161"
+    },
+    "cyp2c9_veith/minimol.npy": {
+      "dim": 512,
+      "n_rows": 11992,
+      "sha256": "777707c21c5388d6fced4d20d1271d748503d1d11fd72bd47dbd411be0b3f331"
+    },
+    "cyp2d6_substrate_carbonmangels/minimol.npy": {
+      "dim": 512,
+      "n_rows": 662,
+      "sha256": "4595ec771ec5792cc0d6b8f2f19ebbdb4be4105110bfd7b4055d7f08a1fdcf91"
+    },
+    "cyp2d6_veith/minimol.npy": {
+      "dim": 512,
+      "n_rows": 13031,
+      "sha256": "290e9232f93282f98f4e105a04bb2db82c6a2426be61d302e841284d5310bed8"
+    },
+    "cyp3a4_substrate_carbonmangels/minimol.npy": {
+      "dim": 512,
+      "n_rows": 666,
+      "sha256": "61aa4436e3c0d9fcb7d6cf1ae5da402bf3b6b27fe6a892a580f5ed7d50470c25"
+    },
+    "cyp3a4_veith/minimol.npy": {
+      "dim": 512,
+      "n_rows": 12239,
+      "sha256": "1ce7ce002c4e5117dc8bfcf6c2a45909d960f769815d93e1992df034d4b19005"
+    },
+    "dili/minimol.npy": {
+      "dim": 512,
+      "n_rows": 470,
+      "sha256": "3415d5e26c3f230528f28a89fbaea781f441a099ac7ec99d95252516cfc83108"
+    },
+    "half_life_obach/minimol.npy": {
+      "dim": 512,
+      "n_rows": 665,
+      "sha256": "04ea8c396572d4a977dd935774cfaa6f28948bfb485b378a54ea3410a06e984b"
+    },
+    "herg/minimol.npy": {
+      "dim": 512,
+      "n_rows": 605,
+      "sha256": "6576b98c9756add30d5a141e83169514dd8a21a18b9fb211419364183944b0be"
+    },
+    "hia_hou/minimol.npy": {
+      "dim": 512,
+      "n_rows": 578,
+      "sha256": "e9f896231c0bb3e8331dd55b8e6d3265effb01eec6fced9e24ab6154d85920a0"
+    },
+    "ld50_zhu/minimol.npy": {
+      "dim": 512,
+      "n_rows": 7335,
+      "sha256": "cbc16f6c9505b1dfa287816d2a16e01a02c238b13f0f4e349faea48d95f186a5"
+    },
+    "lipophilicity_astrazeneca/minimol.npy": {
+      "dim": 512,
+      "n_rows": 4199,
+      "sha256": "ba67acf9d977c938c8e4e7cdb34093841d2a432cf35b8bbe92d7110ef4ffe4d9"
+    },
+    "pgp_broccatelli/minimol.npy": {
+      "dim": 512,
+      "n_rows": 1212,
+      "sha256": "72c22e5659f35b2e884558719119fc2af94047aab0c4423394120adfe6ad7026"
+    },
+    "ppbr_az/minimol.npy": {
+      "dim": 512,
+      "n_rows": 1772,
+      "sha256": "4b6a16774d043e68b495dab13753f6680e08e1a7275b972c87842158647c9ad3"
+    },
+    "solubility_aqsoldb/minimol.npy": {
+      "dim": 512,
+      "n_rows": 9181,
+      "sha256": "6c845a81c5a840da38281a3972b09dc0922e798538323df8ae8cdacb8de16383"
+    },
+    "vdss_lombardo/minimol.npy": {
+      "dim": 512,
+      "n_rows": 1108,
+      "sha256": "f449a2eb66203255c95a2a62de226a4f7830e846123af941dab85d809b533a4a"
+    }
+  },
+  "minimol_version": "1.3.5",
+  "rdkit_version": "2023.09.6",
+  "smiles_column": "smiles",
+  "torch_version": "2.2.0+cpu"
+}

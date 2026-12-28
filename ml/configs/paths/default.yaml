@@ -5,8 +5,12 @@
 # Paths are relative to the `ml/` directory, which is the working directory for every entrypoint.
 # Hydra resolves them at composition time, so an override like `paths.root=/mnt/scratch` moves
 # the whole tree in one argument.
-
-root: data
+#
+# `data/` is a TOP-LEVEL directory of the repository, a sibling of `ml/`, not a child of it
+# (08-REPO-STRUCTURE Layout B; the root .gitignore ignores `data/*` at that level). Entrypoints
+# run from `ml/`, so the root is one level up. Writing `data` here instead silently creates
+# `ml/data/`, which nothing ignores and nothing else reads.
+root: ../data
 
 # ── The data lifecycle, stage by stage (19-DATA-LIFECYCLE §2) ────────────────────
 # raw/        exactly what TDC handed us, never edited in place

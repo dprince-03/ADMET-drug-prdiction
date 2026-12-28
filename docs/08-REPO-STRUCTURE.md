@@ -8,7 +8,7 @@ model. **Layout B** is the product monorepo, adopted when phase 6 starts. The re
 > migration described below has already happened and will not be performed again. Phases 1–5 run
 > inside `ml/` with the other five directories present but empty. Layout A is kept as the record of
 > the alternative and of what a research-only checkout looks like; paths in the other documents are
-> Layout B paths. The inference service directory is `ml/server/`, not `ml/serve/`.
+> Layout B paths. The inference service directory is `ml/serve/`, not `ml/serve/`.
 
 ---
 
@@ -95,7 +95,7 @@ admet-platform/
 │  │  │  ├─ jobs.js
 │  │  │  └─ models.js
 │  │  ├─ services/
-│  │  │  ├─ inference.js         #   HTTP client for ml/server
+│  │  │  ├─ inference.js         #   HTTP client for ml/serve
 │  │  │  ├─ cache.js             #   Redis
 │  │  │  └─ jobs.js              #   batch queue
 │  │  ├─ db/
@@ -159,7 +159,7 @@ Frontend is **not** in the Compose file. It deploys on its own — see
 ### 1. `backend/` never loads a model
 
 ```
-  ml/artifacts/  ──loaded by──►  ml/server/  ◄──HTTP──  backend/  ◄──HTTP──  frontend/
+  ml/artifacts/  ──loaded by──►  ml/serve/  ◄──HTTP──  backend/  ◄──HTTP──  frontend/
    checkpoints                   FastAPI               Express              Next.js
    model cards                   Python                JavaScript           JavaScript
                                  one job               everything else      browser
@@ -175,7 +175,7 @@ operations at the heart of message passing have persistent gaps in ONNX support,
 unrecognised by both stock PyTorch export and ONNX. Teams who need GNN inference outside Python
 routinely hit this. Keeping inference in Python sidesteps the problem permanently.
 
-### 2. `ml/server/` imports model definitions, not training code
+### 2. `ml/serve/` imports model definitions, not training code
 
 It may import `admet.models`, `admet.featurisers`, `admet.chem` and `admet.feasibility`. It must
 not import Lightning trainers, Optuna, MLflow or anything under `admet.data`. Its container
@@ -208,7 +208,7 @@ at runtime, which makes `openapi.yaml` more important than it would otherwise be
 | `data/`     | Yes   | Gitignored; `ml/` is the only writer         |
 | `docs/`     | Yes   | —                                             |
 
-Six directories, as proposed. The inference service lives at `ml/server/` rather than becoming a
+Six directories, as proposed. The inference service lives at `ml/serve/` rather than becoming a
 seventh: it is Python, it loads the model, and it belongs with the model.
 
 ---
@@ -252,10 +252,10 @@ CI path filters: a change under `frontend/` runs the frontend job only.
 | Rule                                                                  | Reason                                                                |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `backend/` has no Python dependency and loads no model              | Keeps the Node image small and the backend deployable on its own      |
-| `ml/server/` imports model code, never training code                 | Inference container stays lean; training deps never ship              |
+| `ml/serve/` imports model code, never training code                 | Inference container stays lean; training deps never ship              |
 | `ml/` imports nothing else in the repo                              | Research stays runnable alone, anywhere                               |
 | `frontend/` reaches the backend only through `src/lib/api.js`     | One place to change the base URL, one place to assert response shapes |
-| `frontend/` never calls `ml/server` directly                       | The backend owns auth, caching, persistence and rate limiting         |
+| `frontend/` never calls `ml/serve` directly                       | The backend owns auth, caching, persistence and rate limiting         |
 | `backend/openapi.yaml` is hand-written; validation is runtime       | No compiler to catch drift in plain JavaScript                        |
 | A route declares a path; a controller shapes a request; a service holds the logic | Keeps HTTP concerns out of the logic, so the batch worker can call the same service without Express |
 | Nothing imports from `ml/notebooks/`                                | Notebooks explore; `src/` is trained and tested                     |

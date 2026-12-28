@@ -3,9 +3,17 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ['docs/**', '**.md', '.github/workflows/docs.yml']
+    # ml/tests and the checker are in the trigger list because the drift this workflow now
+    # guards against runs the other way: a documentation claim goes stale when a TEST is
+    # renamed or deleted, and nothing in docs/ changes at all. Without these paths the one
+    # commit that can orphan a citation is the one commit that would not run the check.
+    paths:
+      ['docs/**', '**.md', '.github/workflows/docs.yml', 'ml/tests/**',
+       'ml/scripts/check_doc_claims.py']
   pull_request:
-    paths: ['docs/**', '**.md', '.github/workflows/docs.yml']
+    paths:
+      ['docs/**', '**.md', '.github/workflows/docs.yml', 'ml/tests/**',
+       'ml/scripts/check_doc_claims.py']
 
 jobs:
   check:
@@ -44,6 +52,14 @@ jobs:
             echo "Tool markup found in documentation."
             exit 1
           fi
+
+      - name: Every cited test exists
+        # Three documents in two days asserted behaviour the code did not have, each found by
+        # accident. A behavioural claim now names the test that proves it, and this fails if the
+        # name does not resolve -- so a rename that orphans a citation breaks the build rather
+        # than quietly leaving a paragraph unproven. It cannot check that the test proves the
+        # claim; it guarantees the pointer resolves. See 23-MODEL-RESULTS.
+        run: python3 ml/scripts/check_doc_claims.py --docs docs --tests ml/tests --report
 
       - name: ADR index lists every file in docs/adr/
         run: |
